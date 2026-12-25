@@ -2,7 +2,7 @@ name: 双模拟器联调
 on:
   workflow_dispatch:
   push:
-    branches: [main, ci/android-pair]
+    branches: [ci/ice-check]
     paths: ['app/**', 'tools/ci/pair/**', '.github/workflows/pair.yml']
 permissions:
   contents: read
@@ -12,13 +12,35 @@ concurrency:
 
 jobs:
   pair:
-    name: 双端配对与视频首帧 · 隔离网络
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [interfaces, split]
+    name: 隔离网络排查 · ${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: 对照组仅调整候选收集或实验室网络前缀
+        run: |
+          rtc=app/src/main/java/com/palmlink/app/Rtc.kt
+          if [ "${{ matrix.variant }}" = "interfaces" ]; then
+            sed -i 's/; disableEncryption=false/; disableNetworkMonitor=true; disableEncryption=false/' "$rtc"
+          else
+            sed -i 's/addRoute("100.64.0."+peer,32)/addRoute("100.64.0.0",10)/' tools/ci/pair/Lab.java
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          path=Path("app/src/main/java/com/palmlink/app/Rtc.kt")
+          s=path.read_text().replace("if(!stopped && endpoints.localCandidate(c.sdp))", """val parts=c.sdp.split(" ")
+                              android.util.Log.i("IceTest","candidate size="+parts.size+" expectedIP="+(parts.getOrNull(4)==endpoints.localIp)+" prefix="+c.sdp.startsWith("candidate:")+" host="+(parts.getOrNull(7)=="host")+" accepted="+endpoints.localCandidate(c.sdp))
+                              if(!stopped && endpoints.localCandidate(c.sdp))""")
+          s=s.replace("factory=PeerConnectionFactory.builder()", """android.util.Log.i("IceTest","addressPresent="+java.net.NetworkInterface.getNetworkInterfaces().toList().flatMap{it.inetAddresses.toList()}.any{it.hostAddress==endpoints.localIp})
+                  factory=PeerConnectionFactory.builder()""")
+          path.write_text(s)
+          PY
       - name: 准备仅限模拟器的测试网络
         run: |
           cd tools/ci/pair
@@ -84,19 +106,11 @@ jobs:
           adb -s emulator-5554 forward tcp:42316 tcp:42316
           adb -s emulator-5556 reverse tcp:42316 tcp:42316
           python3 -u tools/ci/pair/check.py
-      - name: 留存已验收版本的未签名构建产物
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: PalmLink-unsigned-${{ github.sha }}
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
       - name: 关闭临时设备
         if: always()
         run: |
           for port in 5554 5556; do
-            adb -s "emulator-$port" logcat -d -s PalmLab AndroidRuntime:E | tail -25 || true
+            adb -s "emulator-$port" logcat -d -s PalmLab IceTest AndroidRuntime:E | tail -30 || true
             adb -s "emulator-$port" emu kill || true
             grep -E "ERROR|PANIC" "$RUNNER_TEMP/avd$port.log" | tail -5 || true
           done
