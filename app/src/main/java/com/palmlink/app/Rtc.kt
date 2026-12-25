@@ -50,7 +50,14 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     init {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
         factory=PeerConnectionFactory.builder()
-            .setOptions(PeerConnectionFactory.Options().apply { networkIgnoreMask=PeerConnectionFactory.Options.ADAPTER_TYPE_LOOPBACK; disableEncryption=false })
+            .setOptions(PeerConnectionFactory.Options().apply {
+                // On Android 15 the native monitor can omit split-tunnel VPN addresses.
+                // Enumerate interfaces directly. Only authenticated VPN endpoints may
+                // be signalled or selected; Controller and ShareService watch the VPN.
+                disableNetworkMonitor=true
+                networkIgnoreMask=PeerConnectionFactory.Options.ADAPTER_TYPE_LOOPBACK
+                disableEncryption=false
+            })
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext,true,true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()

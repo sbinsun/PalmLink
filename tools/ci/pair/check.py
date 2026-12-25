@@ -108,31 +108,42 @@ host.wait_lab("Ready")
 record("两台模拟器建立隔离的测试网络，限定 PalmLink 和两个测试地址。")
 host.open()
 client.open()
-client.tap("连接临时设备")
-client.input_text("Tailscale IPv4", "100.64.0.1")
-host.tap("共享本机")
-host.tap("开启共享")
-host.tap("permission_allow_button")
-host.tap("开启共享")
-host.tap("Start now", "Start recording", "Start sharing", "button1")
-host.find("一次性配对码")
-rows = [n["text"] for n in host.screen() if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
-assert len(rows) == 2, "Expected two pairing code rows"
-code = "".join(rows).replace(" ", "").lower()
-client.input_text("当次配对码", code)
-fields = [n["text"].replace(" ", "").lower() for n in client.screen() if n.get("class") == "android.widget.EditText"]
-assert "100.64.0.1" in fields, "Unexpected address on client"
-assert code in fields, "Typing the code changed its value"
-record("已核对逐字符输入的配对码，原始顺序和目标地址完全一致。")
-del rows, fields, code
-client.tap("请求连接")
-host.find("有设备请求查看")
-record("经 Android 通知和录屏对话框授权后，手动配对已到达共享端本次确认页。")
-host.tap("允许查看")
-client.find("仅查看", tries=9)
-host.find("正在共享本机")
-record("控制端收到视频帧并进入仅查看，共享端显示正在共享。")
-host.find("仅查看 · 已连接")
+
+
+def connect(first):
+    client.tap("连接临时设备")
+    client.input_text("Tailscale IPv4", "100.64.0.1")
+    if first:
+        host.tap("共享本机")
+    host.tap("开启共享")
+    if first:
+        host.tap("permission_allow_button")
+        host.tap("开启共享")
+    host.tap("Start now", "Start recording", "Start sharing", "button1")
+    host.find("一次性配对码")
+    rows = [n["text"] for n in host.screen() if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
+    assert len(rows) == 2, "Expected two pairing code rows"
+    code = "".join(rows).replace(" ", "").lower()
+    client.input_text("当次配对码", code)
+    fields = [n["text"].replace(" ", "").lower() for n in client.screen() if n.get("class") == "android.widget.EditText"]
+    assert "100.64.0.1" in fields, "Unexpected address on client"
+    assert code in fields, "Typing the code changed its value"
+    record("已核对逐字符输入的配对码，原始顺序和目标地址完全一致。")
+    del rows, fields, code
+    client.tap("请求连接")
+    host.find("有设备请求查看")
+    record("经 Android 通知和录屏对话框授权后，手动配对已到达共享端本次确认页。")
+    host.tap("允许查看")
+    client.find("仅查看", tries=9)
+    host.find("正在共享本机")
+    record("控制端收到视频帧并进入仅查看，共享端显示正在共享。")
+    host.find("仅查看 · 已连接")
+    for label in ("STUN on tunnel", "DTLS on tunnel", "Media on tunnel"):
+        host.wait_lab(label)
+    record("测试 VPN 接口观察到 STUN、DTLS 及媒体流量。")
+
+
+connect(True)
 if not any(n.get("text") == "返回本机桌面" for n in host.screen()):
     host.shell("input", "swipe", 355, 1010, 355, 355, 450)
 host.tap("返回本机桌面")
@@ -147,3 +158,11 @@ host.tap("立即停止共享")
 client.find("我的设备")
 host.find("开启共享")
 record("共享端主动停止，双方退出会话。未授权无障碍操作，未使用外部 Tailscale 网络。")
+
+# Establish a new session with a fresh pairing code after the local stop.
+connect(False)
+client.shell("am", "force-stop", "dev.palmlink.lab")
+client.find("我的设备")
+host.find("开启共享")
+assert "ServiceRecord" not in host.shell("dumpsys", "activity", "services", "com.palmlink.app/.ShareService")
+record("使用新码再次配对成功。断开测试 VPN 后两端均退出会话，共享服务已停止。")

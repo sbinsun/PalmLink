@@ -81,8 +81,24 @@ public final class Lab extends Activity {
                     try {
                         byte[] data = new byte[1500];
                         int n;
+                        boolean stun = false, dtls = false, media = false;
                         while ((n = fromApp.read(data)) > 0) {
                             if (!valid(data,n,me,peer)) continue;
+                            // Report only packet classes on the test TUN, never payload bytes.
+                            if (data[9] == 17 && n >= 40) {
+                                int type = data[28] & 255;
+                                if (!stun && n >= 48 && type < 4 && data[32] == 0x21 &&
+                                        data[33] == 0x12 && data[34] == (byte) 0xa4 && data[35] == 0x42) {
+                                    stun = true;
+                                    Log.i("PalmLab", "STUN on tunnel");
+                                } else if (!dtls && type >= 20 && type <= 23) {
+                                    dtls = true;
+                                    Log.i("PalmLab", "DTLS on tunnel");
+                                } else if (!media && type >= 128 && type < 192 && n > 200) {
+                                    media = true;
+                                    Log.i("PalmLab", "Media on tunnel");
+                                }
+                            }
                             toPeer.writeShort(n);
                             toPeer.write(data,0,n);
                             toPeer.flush();
