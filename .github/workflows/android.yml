@@ -73,6 +73,10 @@ jobs:
           fi
           emulator -list-avds | grep -Fx palm
           adb start-server
+          # Set the display before boot so Launcher never resizes during onboarding.
+          config="$ANDROID_AVD_HOME/palm.avd/config.ini"
+          sed -i -E '/^hw[.]lcd[.](width|height|density)[[:space:]]*=/d' "$config"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2400 hw.lcd.density=400 >> "$config"
           emulator -avd palm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -camera-back emulated -accel on > "$RUNNER_TEMP/avd.log" 2>&1 &
           avd=$!
           for i in {1..150}; do
@@ -82,8 +86,6 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
           adb shell input keyevent 82
-          adb shell wm size 1080x2400
-          adb shell wm density 400
           adb install PalmLink.apk
           adb shell am start -W -n com.palmlink.app/.MainActivity
       - name: 首次启动、相机拒绝、返回与无 VPN 保护
@@ -101,6 +103,11 @@ jobs:
                   if 'dumped' not in adb('shell','uiautomator','dump','/sdcard/palm.xml'):
                       continue
                   tree = ET.fromstring(adb('exec-out','cat','/sdcard/palm.xml'))
+                  if any(n.get('text') == "Pixel Launcher isn't responding" for n in tree.iter('node')):
+                      wait = next(n for n in tree.iter('node') if n.get('text') == 'Wait' and n.get('package') == 'android')
+                      x,y,r,b = map(int,re.findall(r'\d+',wait.get('bounds')))
+                      adb('shell','input','tap',(x+r)//2,(y+b)//2)
+                      continue
                   for node in tree.iter('node'):
                       if label in (node.get('text'),node.get('content-desc'),node.get('resource-id','').split('/')[-1]):
                           print('已找到', label, node.get('bounds'), flush=True)

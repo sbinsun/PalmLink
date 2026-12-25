@@ -95,6 +95,10 @@ jobs:
               test -f "$ini"
               export ANDROID_AVD_HOME="$(dirname "$ini")"
             fi
+            # Set the display before boot so Launcher never resizes during onboarding.
+            config="$ANDROID_AVD_HOME/lab$port.avd/config.ini"
+            sed -i -E '/^hw[.]lcd[.](width|height|density)[[:space:]]*=/d' "$config"
+            printf '%s\n' hw.lcd.width=720 hw.lcd.height=1440 hw.lcd.density=240 >> "$config"
             emulator -avd "lab$port" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -accel on -cores 2 -memory 2048 -camera-back none > "$RUNNER_TEMP/avd$port.log" 2>&1 &
           done
           for serial in emulator-5554 emulator-5556; do
@@ -104,8 +108,6 @@ jobs:
             done
             test "$(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" = "1"
             adb -s "$serial" shell input keyevent 82
-            adb -s "$serial" shell wm size 720x1440
-            adb -s "$serial" shell wm density 240
             adb -s "$serial" install PalmLink.apk
             adb -s "$serial" install -t tools/ci/pair/lab.apk
           done

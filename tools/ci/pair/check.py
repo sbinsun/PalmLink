@@ -35,6 +35,12 @@ class Device:
     def find(self, *labels, tries=5):
         for _ in range(tries):
             nodes = self.screen()
+            # Never dismiss PalmLink errors or mistake a launcher dialog for consent.
+            if any(n.get("text") == "Pixel Launcher isn't responding" for n in nodes):
+                wait = next(n for n in nodes if n.get("text") == "Wait" and n.get("package") == "android")
+                x, y, r, b = map(int, re.findall(r"\d+", wait["bounds"]))
+                self.shell("input", "tap", (x + r) // 2, (y + b) // 2)
+                continue
             for label in labels:
                 for n in nodes:
                     if label in (n.get("text"), n.get("resource-id", "").split("/")[-1]):
