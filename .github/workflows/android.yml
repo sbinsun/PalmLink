@@ -104,6 +104,12 @@ jobs:
                   for node in tree.iter('node'):
                       if label in (node.get('text'),node.get('content-desc'),node.get('resource-id','').split('/')[-1]):
                           print('已找到', label, node.get('bounds'), flush=True)
+                          if label == '开启共享':
+                              parents = {child: p for p in tree.iter() for child in p}
+                              parent = node
+                              while parent in parents and parent.get('clickable') != 'true' and parent.get('enabled') != 'false':
+                                  parent = parents[parent]
+                              assert parent.get('enabled') == 'false', '无地址时共享按钮应当禁用'
                           return node
               print(adb('shell','dumpsys','activity','top').split('ACTIVITY ')[-1].splitlines()[0])
               if 'tree' in locals():
@@ -124,10 +130,14 @@ jobs:
           adb('shell','input','keyevent','4')
           tap('共享本机')
           find('本机 Tailscale IPv4')
-          assert find('开启共享').get('enabled') == 'false', '未配置地址时不应允许共享'
+          tap('开启共享')
+          find('本机 Tailscale IPv4')
+          assert any('com.palmlink.app/.MainActivity' in line and 'ResumedActivity' in line
+                     for line in adb('shell','dumpsys','activity','activities').splitlines())
+          assert 'ServiceRecord' not in adb('shell','dumpsys','activity','services','com.palmlink.app/.ShareService')
           adb('shell','settings','put','system','accelerometer_rotation','0')
           adb('shell','settings','put','system','user_rotation','1')
-          find('本机 Tailscale IPv4')
+          find('共享本机')
           adb('shell','settings','put','system','user_rotation','0')
           find('开启共享')
           assert adb('shell','pidof','com.palmlink.app')
