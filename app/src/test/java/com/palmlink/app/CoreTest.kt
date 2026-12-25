@@ -18,17 +18,17 @@ class CoreTest {
     }
     @Test fun consentFailsClosed() {
         val g = ControlGate()
-        assertFalse(g.allowed(0)); g.peer(true); g.share(true)
+        assertFalse(g.allowed(0)); g.peer(true); g.share(true); g.viewer(true)
         assertFalse(g.allowed(1)); g.grant(2); assertTrue(g.allowed(3))
         assertFalse(g.allowed(20_001)); g.revoke(); assertFalse(g.allowed(3))
         g.grant(4); g.peer(false); assertFalse(g.allowed(5)); g.peer(true); assertFalse(g.allowed(5))
     }
     @Test fun expiredConsentCannotBeRenewedByNetwork() {
-        val g=ControlGate(); g.peer(true);g.share(true);g.grant(0)
+        val g=ControlGate(); g.peer(true);g.share(true);g.viewer(true);g.grant(0)
         g.beat(13_000);assertFalse(g.allowed(13_001))
         g.beat(13_002);assertFalse(g.allowed(13_003))
         g.grant(14_000);assertTrue(g.allowed(14_001))
-        g.share(false);g.share(true);assertFalse(g.allowed(14_002))
+        g.share(false);g.share(true);g.viewer(true);assertFalse(g.allowed(14_002))
     }
     @Test fun normalizedOnly() {
         assertNotNull(Action.parse("tap,0.5,0.5")); assertNotNull(Action.parse("swipe,0,0,1,1,500"))

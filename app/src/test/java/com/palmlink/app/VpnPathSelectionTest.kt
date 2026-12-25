@@ -52,6 +52,14 @@ class VpnPathSelectionTest {
         shadowOf(manager).removeNetwork(vpn)
         assertFalse(path.stillPresent(context))
     }
+    @Test fun noVpnFailsBeforeStartingController() {
+        val controller=Controller(context)
+        assertFalse(controller.connect("100.64.0.9","0123456789abcdef0123456789abcdef"))
+        assertFalse(controller.active.value)
+        assertFalse(controller.connected.value)
+        assertFalse(controller.allowed.value)
+        assertTrue(controller.status.value.contains("Tailscale"))
+    }
     @Test fun ambiguityRequiresExplicitLocalVpnAddress() {
         add(110,"100.64.0.4",true);add(111,"100.64.0.5",true)
         assertNull(TailnetPath.resolve(context))

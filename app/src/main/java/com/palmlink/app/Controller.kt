@@ -70,14 +70,26 @@ class Controller(private val context:Context) {
                     require(rtc.value==null)
                     projectedW=m.getInt("width"); projectedH=m.getInt("height")
                     require(projectedW in 1..10000 && projectedH in 1..10000)
-                    rtc.value=Rtc(context,requireNotNull(wire?.endpoints),{wire?.send(it)},{why->if(gen==generation)end(why)},{ ok->
-                        if(gen==generation) { connected.value=ok; if(ok && connectedAt.value==0L)connectedAt.value=System.currentTimeMillis(); allowed.value=ok && hostGrant; status.value=if(allowed.value)"已连接 · 本机可操作" else if(ok)"已连接 · 只读" else "视频连接中断" }
+                    val sessionWire=requireNotNull(wire)
+                    val viewerReadyRequired=m.optBoolean("viewerReadyRequired",false)
+                    rtc.value=Rtc(context,requireNotNull(sessionWire.endpoints),{if(gen==generation)sessionWire.send(it)},{why->if(gen==generation)end(why)},{ ok->
+                        if(gen==generation) {
+                            val firstReady=ok && !connected.value
+                            connected.value=ok
+                            if(firstReady) {
+                                connectedAt.value=System.currentTimeMillis()
+                                if(viewerReadyRequired)sessionWire.send("""{"type":"viewer_ready"}""")
+                            }
+                            allowed.value=ok && hostGrant
+                            if(!allowed.value)resetTouch()
+                            status.value=if(allowed.value)"已连接 · 本机可操作" else if(ok)"已连接 · 只读" else "视频连接中断"
+                        }
                     },{w,h->if(gen==generation){if(frameW!=w||frameH!=h)main.post{if(gen==generation)frameSize.value=w to h}; frameW=w; frameH=h; lastFrame=SystemClock.elapsedRealtime()}})
                     status.value="共享端已同意，正在建立视频"
                 }
                 "offer","ice" -> rtc.value?.receive(m) ?: error("共享尚未确认")
                 "control"-> {
-                    hostGrant=m.optBoolean("allowed"); allowed.value=hostGrant && connected.value
+                    hostGrant=m.optBoolean("allowed"); allowed.value=hostGrant && connected.value; if(!allowed.value)resetTouch()
                     status.value=if(!connected.value)"共享端已同意，正在建立视频" else if(allowed.value)"已连接 · 本机可操作" else "已连接 · 只读"
                 }
                 "stop"->end("共享端已停止会话")
@@ -87,7 +99,9 @@ class Controller(private val context:Context) {
                     "locked"->"共享端已锁屏。请由对方解锁并重新开启共享。"
                     "rotation"->"共享端屏幕方向改变，请重新授权。"
                     "permission"->"共享端权限已关闭，请由对方检查系统授权。"
-                    else->"共享端已停止会话。如需继续，请重新配对。"
+                    "network"->"共享端 VPN 路径已断开，请确认双方 Tailscale 已连接且未排除 PalmLink。"
+                    "viewer_ready"->"共享端未收到首帧确认。请双方使用支持首帧确认的新版，并由共享端本人切换到普通应用后重试。"
+                    else->MediaFailure.entries.firstOrNull{it.reason==m.optString("reason")}?.message?:"共享端已停止会话。如需继续，请重新配对。"
                 })
                 else->end("不支持的会话消息")
             }

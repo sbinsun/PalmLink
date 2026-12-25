@@ -148,6 +148,39 @@ class PalmRenderTest {
   rule.onNodeWithText("二维码地址与已选设备不一致。").assertExists()
   rule.runOnIdle{assertEquals(0,requests)}
  }
+ @Test fun rejectedConnectionPreservesScannedCodeForRetry() {
+  val scan=PairQr.parse("palmlink:v1:100.64.0.7:0123456789abcdef0123456789abcdef")!!
+  var requests=0
+  rule.setContent{PalmTheme("light"){androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()){
+   PairForm(null,scan,onConnect={address,code->assertEquals(scan.address,address);assertEquals(scan.code,code);requests++})
+  }}}
+  rule.onNodeWithText("请求连接").assertIsEnabled().performClick()
+  // A synchronous preflight failure leaves the sheet open. Retry without scanning again.
+  rule.onNodeWithText("请求连接").assertIsEnabled().performClick()
+  rule.runOnIdle{assertEquals(2,requests)}
+ }
+ @Test fun sharingExplainsProtectedPalmLinkAndLocalSwitch() {
+  val fixture=HostUi(active=true,streaming=true,address="100.64.0.1",peer="100.64.0.2",access=true)
+  var localSwitches=0
+  rule.setContent{Shell("light",1){SharePage(fixture,fixture.address,{},"测试手机",true,{},{},{},{},{},{},{},{ },"",onOpenLocalApps={localSwitches++})}}
+  rule.onNodeWithText("PalmLink 自身受保护",substring=true).performScrollTo().assertIsDisplayed()
+  rule.onNodeWithText("返回本机桌面").performScrollTo().assertIsEnabled().performClick()
+  rule.runOnIdle{assertEquals(1,localSwitches)}
+  rule.onNodeWithTag("fixed-stop").assertIsDisplayed()
+ }
+ @Test fun cameraDenialStillAllowsManualPairing() {
+  var requests=0
+  rule.setContent{PalmTheme("light"){androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()){
+   PairForm(null,scanNotice="相机未授权，仍可手动输入或粘贴配对码。",onConnect={address,code->
+    assertEquals("100.64.0.7",address);assertTrue(validCode(code));requests++
+   })
+  }}}
+  rule.onNodeWithText("相机未授权",substring=true).assertIsDisplayed()
+  rule.onNode(hasSetTextAction() and hasText("Tailscale IPv4")).performTextInput("100.64.0.7")
+  rule.onNode(hasSetTextAction() and hasText("当次配对码")).performTextInput("0123456789abcdef0123456789abcdef")
+  rule.onNodeWithText("请求连接").assertIsEnabled().performClick()
+  rule.runOnIdle{assertEquals(1,requests)}
+ }
  @Test fun offlineQrRendered(){
   val scan=PairQr.parse("palmlink:v1:100.64.0.7:0123456789abcdef0123456789abcdef")!!
   rule.setContent{PalmTheme("light"){androidx.compose.material3.Surface(Modifier.fillMaxSize()){androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().padding(20.dp),horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)){

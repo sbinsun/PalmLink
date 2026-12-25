@@ -30,15 +30,29 @@ private fun hmac(key:ByteArray, data:ByteArray):ByteArray = Mac.getInstance("Hma
     init(SecretKeySpec(key, "HmacSHA256")); doFinal(data)
 }
 
+/** Host permission: authenticated peer, live local media and a viewer first-frame
+ * acknowledgement are separate prerequisites; none substitutes for local consent. */
 class ControlGate {
-    private var connected=false; private var sharing=false; private var granted=false
+    private var connected=false; private var sharing=false; private var viewerReady=false
+    private var granted=false
     private var heartbeat=0L
-    @Synchronized fun peer(value:Boolean) { connected=value; if(!value) granted=false }
-    @Synchronized fun share(value:Boolean) { sharing=value; if(!value) granted=false }
-    @Synchronized fun grant(now:Long) { granted=connected && sharing; heartbeat=now }
+    @Synchronized fun peer(value:Boolean) {
+        connected=value
+        if(!value) { viewerReady=false; sharing=false; granted=false }
+    }
+    @Synchronized fun share(value:Boolean) {
+        sharing=value
+        if(!value) { viewerReady=false; granted=false }
+    }
+    @Synchronized fun viewer(value:Boolean) {
+        viewerReady=value && connected
+        if(!viewerReady) granted=false
+    }
+    @Synchronized fun ready() = connected && sharing && viewerReady
+    @Synchronized fun grant(now:Long) { granted=ready(); heartbeat=now }
     @Synchronized fun beat(now:Long) { if(granted && now>=heartbeat && now-heartbeat<=12_000) heartbeat=now else granted=false }
     @Synchronized fun revoke() { granted=false }
-    @Synchronized fun allowed(now:Long) = connected && sharing && granted && now >= heartbeat && now-heartbeat <= 12_000
+    @Synchronized fun allowed(now:Long) = ready() && granted && now >= heartbeat && now-heartbeat <= 12_000
 }
 
 data class Action(val kind:String, val coordinates:List<Float> = emptyList(),val duration:Long=0) {

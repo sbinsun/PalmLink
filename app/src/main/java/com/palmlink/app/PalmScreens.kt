@@ -32,8 +32,10 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
 
 @Composable fun SharePage(state:HostUi,ip:String,onIp:(String)->Unit,deviceName:String,detected:Boolean,
                           onStart:()->Unit,onAccessibility:()->Unit,onApprove:()->Unit,onReject:()->Unit,onGrant:()->Unit,
-                          onRevoke:()->Unit,onStop:()->Unit,onCopy:()->Unit,notice:String) {
+                          onRevoke:()->Unit,onStop:()->Unit,onCopy:()->Unit,notice:String,
+                          onOpenLocalApps:()->Unit={},networkHint:String="",onNetworkCheck:()->Unit={}) {
  val compact=LocalConfiguration.current.screenHeightDp<720||LocalDensity.current.fontScale>1.2f
+ val approved=state.active&&!state.pending&&state.code.isBlank()
  var qrOpen by remember(state.code,state.active,state.pending){mutableStateOf(false)}
  Column(Modifier.fillMaxSize()) {
  Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=18.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(15.dp)) {
@@ -44,6 +46,10 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
      Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer){Box(Modifier.size(54.dp),contentAlignment=Alignment.Center){Glyph("devices",Modifier.size(30.dp),MaterialTheme.colorScheme.primary)}}
      Column(Modifier.weight(1f)){Text("本机",style=MaterialTheme.typography.titleMedium);Secondary(deviceName)}
+    }
+    if(networkHint.isNotBlank()) {
+     Secondary(networkHint)
+     TextButton(onClick=onNetworkCheck,modifier=Modifier.heightIn(min=48.dp)){Text("重新检查网络")}
     }
     OutlinedTextField(value=ip,onValueChange=onIp,label={Text("本机 Tailscale IPv4")},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("share-ip"),supportingText={Text(if(detected)"已识别唯一 VPN 地址；仍可手动核对。" else "输入 Tailscale 应用中本机显示的 100.x 地址。")})
     PalmButton("开启共享",onStart,enabled=tailnetIp(ip))
@@ -58,8 +64,8 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
   } else {
    PalmCard {
     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){RippleArt(Modifier.size(if(compact)84.dp else 134.dp))}
-    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){StatePill(if(state.streaming)if(state.control)"可操作" else "仅查看 · 已连接" else if(state.pending)"来访请求" else "等待连接",state.streaming)}
-    Text(if(state.pending)"有设备请求查看" else if(state.streaming)"正在共享本机" else "等待另一台设备",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=if(compact)MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
+    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){StatePill(if(state.streaming)if(state.control)"可操作" else "仅查看 · 已连接" else if(state.pending)"来访请求" else if(approved)"视频连接中" else "等待连接",state.streaming)}
+    Text(if(state.pending)"有设备请求查看" else if(state.streaming)"正在共享本机" else if(approved)"正在连接画面" else "等待另一台设备",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=if(compact)MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
     if(compact)Text("$deviceName · ${state.address}",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     else {Text(deviceName,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant);Text(state.address,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.bodyLarge,fontFamily=FontFamily.Monospace)}
     if(validCode(state.code)&&tailnetIp(state.address)&&!state.pending&&!state.streaming){
@@ -79,6 +85,12 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
      Secondary("请核对是否为自己的控制设备。首次允许后仅查看屏幕。")
      PalmButton("允许查看",onApprove)
      PalmOutline("拒绝请求",onReject)
+    }
+    if(approved) {
+     HorizontalDivider(color=MaterialTheme.colorScheme.outline)
+     Text("在本机打开要共享的应用",style=MaterialTheme.typography.titleMedium)
+     Secondary("PalmLink 自身受保护，因此控制端可能看到黑屏。请由本机本人返回桌面、打开允许录屏的普通应用。共享通知会保留，可随时返回或停止。")
+     PalmOutline("返回本机桌面",onOpenLocalApps)
     }
     if(state.streaming){
      if(state.peer.isNotBlank())Secondary("对端 · ${state.peer}")
@@ -161,6 +173,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
      Surface(color=Color(0xFF15243B),contentColor=fg){
       Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=7.dp)){
        if(!allowed)Text(if(connected)"仅查看中，请对方允许本次操作" else "等待对方本人允许查看",color=Color(0xFFB9C8E0),fontSize=13.sp,modifier=Modifier.fillMaxWidth().padding(4.dp),textAlign=TextAlign.Center)
+       if(connected)Text("黑屏时，请共享端本人打开普通应用；受保护界面不会显示。",color=Color(0xFFB9C8E0),fontSize=12.sp,modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),textAlign=TextAlign.Center)
        SessionButtons(allowed,onMore){controller.action(it)}
       }
      }

@@ -58,7 +58,11 @@ class ShareService:Service() {
             if(!safeDevice()) { end("屏幕已锁定，共享结束。解锁后请重新授权。","locked"); return }
             if(windowManager.defaultDisplay.rotation!=initialRotation) { end("共享端屏幕方向改变，请重新授权。","rotation"); return }
             HostState.remaining.value=((deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)/1000).toInt()
-            if(SystemClock.elapsedRealtime()>deadline && !videoConnected) { end("配对已过期或视频连接超时，请重新配对。","expired"); return }
+            if(SystemClock.elapsedRealtime()>deadline && !videoConnected) {
+                if(rtc!=null) end("未收到控制端首帧确认。请检查 Tailscale、由本机打开普通应用，并确认两端都是支持首帧确认的新版。","viewer_ready")
+                else end("配对已过期，请重新配对。","expired")
+                return
+            }
             if(HostState.control.value && (!gate.allowed(SystemClock.elapsedRealtime()) || PalmAccessibility.current==null)) revoke()
             main.postDelayed(this,500)
         }
@@ -103,7 +107,7 @@ class ShareService:Service() {
             initialRotation=windowManager.defaultDisplay.rotation
             deadline=SystemClock.elapsedRealtime()+120_000
             val w=Wire(
-                onReady={ source-> main.post { if(!stopped) { peerReady=true; HostState.peer.value=source; HostState.pending.value=true; HostState.code.value=""; HostState.status.value="配对成功，请本机确认共享"; deadline=SystemClock.elapsedRealtime()+60_000; updateNotification() } } },
+                onReady={ source-> main.post { if(!stopped) { peerReady=true; gate.peer(true); HostState.peer.value=source; HostState.pending.value=true; HostState.code.value=""; HostState.status.value="配对成功，请本机确认共享"; deadline=SystemClock.elapsedRealtime()+60_000; updateNotification() } } },
                 onMessage={ m->main.post { if(!stopped) handle(m) } },
                 onClosed={ reason->main.post { end(reason) } })
             wire=w; w.start(ip,code,true,path); main.post(check)
@@ -138,20 +142,34 @@ class ShareService:Service() {
             val w=(screenW*scale).toInt()/2*2; val h=(screenH*scale).toInt()/2*2
             HostState.pending.value=false
             HostState.status.value="正在建立视频 · 仅查看"
-            deadline=SystemClock.elapsedRealtime()+30_000
-            val r=Rtc(this,requireNotNull(wire?.endpoints),{ wire?.send(it) },{ end(it,if(it.contains("系统已停止")||it.contains("授权"))"permission" else "stopped") },{ ok->
-                videoConnected=ok; gate.peer(ok); gate.share(ok)
-                if(ok && !stopped) { HostState.streaming.value=true; HostState.connectedAt.value=System.currentTimeMillis(); HostState.status.value="正在共享 · 仅查看"; updateNotification() }
+            deadline=SystemClock.elapsedRealtime()+45_000
+            val r=Rtc(this,requireNotNull(wire?.endpoints),{ wire?.send(it) },{ reason->end(reason,MediaFailure.entries.firstOrNull{it.message==reason}?.reason?:"stopped") },{ ok->
+                gate.share(ok)
+                if(!ok) { videoConnected=false; HostState.streaming.value=false; revoke() }
+                else {
+                    if(!gate.ready()) { HostState.status.value="本机视频已就绪，等待控制端收到首帧"; updateNotification() }
+                    publishMediaReady()
+                }
             },{_,_->})
             rtc=r
-            wire?.send(JSONObject().put("type","accepted").put("width",screenW).put("height",screenH).toString())
+            wire?.send(JSONObject().put("type","accepted").put("width",screenW).put("height",screenH).put("viewerReadyRequired",true).toString())
             r.startCapture(data,w,h,screenW,screenH)
             updateNotification()
         } catch(e:Exception) { end("屏幕共享授权失效，请重新允许系统录屏。","permission") }
     }
+    /** Both local media and the authenticated viewer's decoded first-frame acknowledgement
+     * must be ready before a host displays the connected state or permits local grant. */
+    private fun publishMediaReady() {
+        if(stopped || videoConnected || !gate.ready()) return
+        videoConnected=true
+        HostState.streaming.value=true
+        HostState.connectedAt.value=System.currentTimeMillis()
+        HostState.status.value="正在共享 · 仅查看"
+        updateNotification()
+    }
     /** A separate, local, per-session explicit permission. */
     fun grant() {
-        if(stopped || !videoConnected || !safeDevice() || PalmAccessibility.current==null) return
+        if(stopped || !videoConnected || !gate.ready() || !safeDevice() || PalmAccessibility.current==null) return
         gate.grant(SystemClock.elapsedRealtime())
         HostState.control.value=true; HostState.status.value="正在共享 · 已允许操作"
         wire?.send("""{"type":"control","allowed":true}"""); updateNotification()
@@ -168,6 +186,14 @@ class ShareService:Service() {
             val m=JSONObject(raw)
             when(m.optString("type")) {
                 "ice","answer" -> rtc?.receive(m) ?: error("未确认共享")
+                "viewer_ready" -> {
+                    // It is not sufficient to have an authenticated socket: the local owner
+                    // must already have allowed capture, and the Rtc must exist.
+                    if(peerReady && !HostState.pending.value && projectionData==null && rtc!=null) {
+                        gate.viewer(true)
+                        publishMediaReady()
+                    }
+                }
                 "stop" -> end("控制端已断开")
                 "action" -> {
                     if(!safeDevice() || !notificationsVisible()) { end("设备已锁定或通知已关闭"); return }

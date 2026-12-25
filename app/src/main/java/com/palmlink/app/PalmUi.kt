@@ -164,9 +164,14 @@ private val Dark=darkColorScheme(primary=Color(0xFF9CB5FF),onPrimary=Color(0xFF1
  }
 }
 fun timeText(time:Long):String=if(time==0L)"尚未连接" else DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(time))
-@Composable fun DevicePage(book:DeviceBook,onAdd:()->Unit,onConnect:(DeviceEntry?)->Unit,onManage:(DeviceEntry)->Unit,onHistory:()->Unit,onNetwork:()->Unit,notice:String) {
+@Composable fun DevicePage(book:DeviceBook,onAdd:()->Unit,onConnect:(DeviceEntry?)->Unit,onManage:(DeviceEntry)->Unit,onHistory:()->Unit,onNetwork:()->Unit,notice:String,networkHint:String="") {
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=18.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
   Row(verticalAlignment=Alignment.CenterVertically){Text("我的设备",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f));TextButton(onClick=onAdd,modifier=Modifier.heightIn(min=48.dp)){Glyph("plus",Modifier.size(18.dp),MaterialTheme.colorScheme.primary);Text(" 添加")}}
+  if(networkHint.isNotBlank())PalmCard {
+   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Glyph("network",color=MaterialTheme.colorScheme.primary);Text("连接准备",style=MaterialTheme.typography.titleMedium)}
+   Secondary(networkHint)
+   TextButton(onClick=onNetwork,modifier=Modifier.heightIn(min=48.dp)){Text("检查网络")}
+  }
   if(book.devices.isEmpty()){
    PalmCard {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){PhoneArt(Modifier.size(162.dp))};Text("连接你的另一台手机",style=MaterialTheme.typography.titleLarge);Secondary("添加自己的设备，通过 Tailscale 地址和当次配对码安全连接。");PalmButton("添加设备",onAdd);PalmOutline("连接临时设备",{onConnect(null)})}
   } else {

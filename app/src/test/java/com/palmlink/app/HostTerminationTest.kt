@@ -10,6 +10,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 /** Real service termination code, simulated Android broadcasts; no real screen capture is claimed. */
 @RunWith(RobolectricTestRunner::class)
@@ -44,6 +46,16 @@ class HostTerminationTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertStopped()
         } finally {sc.destroy()}
+    }
+    @Test fun unsolicitedViewerFirstFrameBeforeLocalApprovalCannotEnableSharing() {
+        val sc=Robolectric.buildService(ShareService::class.java).create()
+        try {
+            fixture(true)
+            ReflectionHelpers.callInstanceMethod<Unit>(sc.get(),"handle",ClassParameter.from(String::class.java,"""{"type":"viewer_ready"}"""))
+            assertTrue(HostState.pending.value)
+            assertFalse(HostState.streaming.value)
+            assertFalse(HostState.control.value)
+        } finally { sc.destroy() }
     }
     @Test fun explicitDisconnectEndsSession() {
         val sc=Robolectric.buildService(ShareService::class.java).create()

@@ -27,23 +27,25 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     @Volatile private var stopped=false
     private val tailCandidateFound=AtomicBoolean(false)
     private val frameSeen=AtomicBoolean(false)
-    private var dtlsConnected=false
-    private var mediaPathVerified=false
+    private val readiness=MediaReadiness()
     private var videoReady=false
     private val frameSink=VideoSink { frame ->
-        if(!stopped) {
+        if(!stopped && frame.rotatedWidth>0 && frame.rotatedHeight>0) {
             geometry(frame.rotatedWidth,frame.rotatedHeight)
-            if(frameSeen.compareAndSet(false,true)) post { markReady() }
+            if(frameSeen.compareAndSet(false,true)) {
+                val width=frame.rotatedWidth; val height=frame.rotatedHeight
+                post { readiness.frame(width,height); markReady() }
+            }
         }
     }
     private fun markReady() {
-        if(!videoReady && dtlsConnected && mediaPathVerified && frameSeen.get()) {
+        if(!videoReady && readiness.ready) {
             videoReady=true
             connected(true)
         }
     }
     private fun post(f:()->Unit) { main.post { if(!stopped) f() } }
-    private fun failure(msg:String) = post { ended(msg) }
+    private fun failure(reason:MediaFailure) = post { ended(reason.message) }
 
     init {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
@@ -62,27 +64,25 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
             override fun onIceConnectionChange(s:PeerConnection.IceConnectionState) { post {
                 when(s) {
                     PeerConnection.IceConnectionState.CONNECTED,PeerConnection.IceConnectionState.COMPLETED->Unit
-                    PeerConnection.IceConnectionState.DISCONNECTED,PeerConnection.IceConnectionState.FAILED,PeerConnection.IceConnectionState.CLOSED-> { connected(false); ended("WebRTC 连接中断") }
+                    PeerConnection.IceConnectionState.DISCONNECTED,PeerConnection.IceConnectionState.FAILED,PeerConnection.IceConnectionState.CLOSED-> { connected(false); ended(MediaFailure.TRANSPORT.message) }
                     else->Unit
                 }
             } }
             override fun onConnectionChange(s:PeerConnection.PeerConnectionState) { post {
                 when(s) {
                     PeerConnection.PeerConnectionState.CONNECTED -> {
-                        if(!dtlsConnected) {
-                            dtlsConnected=true
-                            markReady()
-                            main.postDelayed({ if(!stopped && !videoReady) ended("视频路径未验证或未收到有效画面，请重新配对。") },15_000)
-                        }
+                        readiness.dtlsConnected()
+                        markReady()
+                        main.postDelayed({ if(!stopped && !videoReady) readiness.timeout()?.let { ended(it.message) } },15_000)
                     }
-                    PeerConnection.PeerConnectionState.DISCONNECTED,PeerConnection.PeerConnectionState.FAILED,PeerConnection.PeerConnectionState.CLOSED -> { connected(false); ended("WebRTC DTLS 连接中断") }
+                    PeerConnection.PeerConnectionState.DISCONNECTED,PeerConnection.PeerConnectionState.FAILED,PeerConnection.PeerConnectionState.CLOSED -> { connected(false); ended(MediaFailure.TRANSPORT.message) }
                     else -> Unit
                 }
             } }
             override fun onIceConnectionReceivingChange(v:Boolean) {}
             override fun onIceGatheringChange(s:PeerConnection.IceGatheringState) {
                 if(s==PeerConnection.IceGatheringState.COMPLETE && !tailCandidateFound.get())
-                    failure("WebRTC 未发现 Tailscale IPv4 ICE 候选，请核对 VPN 可达性")
+                    failure(MediaFailure.NO_CANDIDATE)
             }
             override fun onIceCandidate(c:IceCandidate) {
                 if(!stopped && endpoints.localCandidate(c.sdp)) { tailCandidateFound.set(true); send(JSONObject().put("type","ice").put("mid",c.sdpMid).put("index",c.sdpMLineIndex).put("sdp",c.sdp).toString()) }
@@ -90,10 +90,11 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
             override fun onIceCandidatesRemoved(c:Array<out IceCandidate>) {}
             override fun onSelectedCandidatePairChanged(event:CandidatePairChangeEvent) {
                 post {
-                    mediaPathVerified=endpoints.selectedPair(event.local.sdp,event.remote.sdp)
-                    if(!mediaPathVerified) {
+                    val verified=endpoints.selectedPair(event.local.sdp,event.remote.sdp)
+                    readiness.pathVerified(verified)
+                    if(!verified) {
                         connected(false)
-                        ended("WebRTC 实际媒体路径与已认证的 Tailscale 地址不一致，已断开。")
+                        ended(MediaFailure.PATH.message)
                     } else markReady()
                 }
             }
@@ -108,7 +109,7 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
                 (transceiver.receiver.track() as? VideoTrack)?.let { post { attachTrack(it) } }
             }
         }))
-        main.postDelayed({ if(!stopped && !videoReady) ended("视频连接或首帧超时，请核对 Tailscale 网络及录屏授权。") },30_000)
+        main.postDelayed({ if(!stopped && !videoReady) readiness.timeout()?.let { ended(it.message) } },30_000)
     }
     private fun attachTrack(track:VideoTrack) {
         if(remote?.id()==track.id()) return
@@ -125,9 +126,9 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     }
     fun startCapture(data:Intent,width:Int,height:Int,fullW:Int,fullH:Int) {
         val c=ScreenCapturerAndroid(data,object:MediaProjection.Callback() {
-            override fun onStop() { failure("系统已停止屏幕共享") }
+            override fun onStop() { failure(MediaFailure.PROJECTION) }
             override fun onCapturedContentResize(width:Int,height:Int) {
-                if(width!=fullW || height!=fullH) failure("捕获区域不是完整屏幕或尺寸已变化，请重新授权")
+                if(width!=fullW || height!=fullH) failure(MediaFailure.CAPTURE_REGION)
             }
         })
         capturer=c
@@ -144,7 +145,7 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
         // SDP may contain gathered candidate text. Do not transmit non-tailnet candidates.
         val filtered=scopedSdp(d.description,endpoints::localCandidate)
         pc.setLocalDescription(object:SimpleSdp(){
-            override fun onSetSuccess() { send(JSONObject().put("type",d.type.canonicalForm()).put("sdp",filtered).toString()) }
+            override fun onSetSuccess() { if(!stopped)send(JSONObject().put("type",d.type.canonicalForm()).put("sdp",filtered).toString()) }
         },d)
     }
     fun receive(message:JSONObject) {
@@ -175,8 +176,8 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     private open inner class SimpleSdp:SdpObserver {
         override fun onCreateSuccess(d:SessionDescription) {}
         override fun onSetSuccess() {}
-        override fun onCreateFailure(s:String) { failure("WebRTC SDP 创建失败") }
-        override fun onSetFailure(s:String) { failure("WebRTC SDP 设置失败") }
+        override fun onCreateFailure(s:String) { failure(MediaFailure.SDP) }
+        override fun onSetFailure(s:String) { failure(MediaFailure.SDP) }
     }
     fun close() {
         if(stopped) return; stopped=true

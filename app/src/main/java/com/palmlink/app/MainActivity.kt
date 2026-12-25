@@ -46,7 +46,14 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
-data class NetworkInfo(val vpn:Boolean,val addresses:List<String>)
+data class NetworkInfo(val vpn:Boolean,val addresses:List<String>) {
+ fun guidance():String=when {
+  !vpn -> "先安装并连接 Tailscale，两台手机加入同一 Tailnet 后再配对。"
+  addresses.isEmpty() -> "检测到 VPN，但没有可用的 Tailscale IPv4。请核对 Tailscale 在线状态及 PalmLink 是否被应用分流排除。"
+  addresses.size>1 -> "检测到多个 VPN IPv4，请核对 Tailscale 本机地址。控制端须有唯一可用地址。"
+  else -> ""
+ }
+}
 @Suppress("DEPRECATION")
 fun networkInfo(context:Context):NetworkInfo=runCatching{
  val cm=context.getSystemService(ConnectivityManager::class.java)
@@ -80,7 +87,7 @@ class MainActivity:ComponentActivity() {
     if(pair==null){scanned=null;scanNotice="二维码不是有效的 PalmLink 配对信息，请重新扫码或手动输入。"}
     else if(selected!=null&&selected?.address!=pair.address){scanned=null;scanNotice="二维码地址与当前已选设备不一致，请核对设备或使用临时连接。"}
     else {scanned=pair;scanNotice=""; }
-   }
+   }else scanNotice="已返回配对页，仍可扫码、手动输入或粘贴。"
   }
  }
  private val cameraPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
@@ -133,6 +140,12 @@ class MainActivity:ComponentActivity() {
   val capture=if(Build.VERSION.SDK_INT>=34)m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())else m.createScreenCaptureIntent()
   projection.launch(capture)
  }
+ private fun openLocalApps(){
+  // Local click only. Never remove FLAG_SECURE or launch a Home action from the wire.
+  if(HostState.active.value&&!HostState.pending.value&&HostState.code.value.isBlank()){
+   if(!moveTaskToBack(true))notice="请使用本机主页键切换到允许录屏的应用。可从共享通知返回或停止。"
+  }
+ }
  private fun copyCode(){
   val code=HostState.code.value
   if(!validCode(code))return
@@ -174,11 +187,11 @@ class MainActivity:ComponentActivity() {
    Box(Modifier.fillMaxSize().padding(pad).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding()){
     // Compose tween respects the platform animation duration scale, including zero.
     Crossfade(targetState=tab,animationSpec=tween(180),label="PalmLink tab"){t->
-     if(t==0)DevicePage(book,{sheet=Sheet.ADD},::connect,{selected=it;sheet=Sheet.MANAGE},{sheet=Sheet.HISTORY},{refreshNetwork();sheet=Sheet.NETWORK},controller.status.value)
+     if(t==0)DevicePage(book,{sheet=Sheet.ADD},::connect,{selected=it;sheet=Sheet.MANAGE},{sheet=Sheet.HISTORY},{refreshNetwork();sheet=Sheet.NETWORK},controller.status.value,network.guidance())
      else SharePage(host,ip,{ip=it.trim();manuallyEdited=true},Build.MODEL,network.addresses.singleOrNull()==ip,
       ::startHost,{startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},{ShareService.current?.acceptShare()},
       {ShareService.current?.reject()},{ShareService.current?.grant()},{ShareService.current?.revoke()},
-      {ShareService.current?.end("本机已停止共享")},::copyCode,notice)
+      {ShareService.current?.end("本机已停止共享")},::copyCode,notice,::openLocalApps,network.guidance(),::refreshNetwork)
     }
    }
   }
@@ -201,7 +214,7 @@ class MainActivity:ComponentActivity() {
        Text("设置",style=MaterialTheme.typography.headlineSmall)
        Text("外观",style=MaterialTheme.typography.titleMedium)
        listOf("system" to "跟随系统","light" to "浅色","dark" to "深色").forEach{(key,label)->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(selected=store.theme.value==key,onClick={store.setTheme(key)});TextButton(onClick={store.setTheme(key)}){Text(label)}}}
-       HorizontalDivider();Text("关于 PalmLink",style=MaterialTheme.typography.titleMedium);Secondary("版本 0.2.1 · 本地授权远程协助")
+       HorizontalDivider();Text("关于 PalmLink",style=MaterialTheme.typography.titleMedium);Secondary("版本 ${BuildConfig.VERSION_NAME} · 本地授权远程协助")
        Secondary("地址簿仅存本机。不会保存配对码，也不会自动连接。")
        PalmOutline("完成",{sheet=Sheet.NONE})
       }
@@ -256,7 +269,7 @@ class MainActivity:ComponentActivity() {
  }
  val context=LocalContext.current
  Text(device?.alias?.let{"连接 $it"}?:"连接临时设备",style=MaterialTheme.typography.headlineSmall)
- Secondary("扫描二维码或手动输入配对码。连接后仍需对方本人确认。")
+ Secondary("扫描二维码或手动输入配对码。两端使用相同版本，连接后仍需对方本人确认。")
  PalmButton("扫码填入配对信息",onScan)
  if(scanNotice.isNotBlank())Secondary(scanNotice)
  if(device!=null)PalmCard{Text("Tailscale 地址",style=MaterialTheme.typography.labelMedium);Text(address,fontFamily=FontFamily.Monospace)}
@@ -267,7 +280,7 @@ class MainActivity:ComponentActivity() {
   if(clip!=null){val c=normalizePairCode(clip);if(validCode(c)){code=c;hint=""}else hint="剪贴板不是有效的 32 位配对码。"}else hint="剪贴板中没有可用的配对码。"
  })
  if(hint.isNotBlank())Secondary(hint)
- PalmButton("请求连接",{if(tailnetIp(address)&&validCode(code)){onConnect(address,code);code=""}},enabled=tailnetIp(address)&&validCode(code))
+ PalmButton("请求连接",{if(tailnetIp(address)&&validCode(code)){onConnect(address,code)}},enabled=tailnetIp(address)&&validCode(code))
  Secondary("扫码仅本机识别，不自动连接，不保存配对码。过期或断开后需重新配对。")
 }
 @Composable private fun ManageForm(d:DeviceEntry,onRename:(String)->Unit,onPin:()->Unit,onRemove:()->Unit,onConnect:()->Unit){
@@ -290,6 +303,6 @@ class MainActivity:ComponentActivity() {
 @Composable private fun NetworkForm(info:NetworkInfo,onRefresh:()->Unit){
  Text("网络与连接",style=MaterialTheme.typography.headlineSmall)
  PalmCard{Text("本机 VPN",style=MaterialTheme.typography.titleMedium);Secondary(if(info.vpn)"系统检测到 VPN 网络" else "暂未检测到 VPN 网络");if(info.addresses.isEmpty())Secondary("未找到可自动识别的 Tailscale IPv4，请打开 Tailscale 核对地址。")else info.addresses.forEach{Text(it,fontFamily=FontFamily.Monospace)}}
- PalmCard{Text("连接检查",style=MaterialTheme.typography.titleMedium);Secondary("1. 双方加入同一 Tailnet。");Secondary("2. 共享端开启共享并获得新配对码。");Secondary("3. 核对对端 100.64–100.127 地址及 ACL 是否允许直连端口 38467。");Secondary("4. 若视频无法建立，检查 VPN 接口是否向 WebRTC 暴露 Tailscale ICE 地址。")}
+ PalmCard{Text("连接检查",style=MaterialTheme.typography.titleMedium);Secondary("1. 双方加入同一 Tailnet。");Secondary("2. 共享端开启共享并获得新配对码。");Secondary("3. 核对对端 100.64–100.127 地址及 ACL 是否允许直连端口 38467。");Secondary("4. 确认 Tailscale 的应用分流没有排除 PalmLink，并且没有其他正在运行的 VPN。");Secondary("5. 若已显示视频但画面黑屏，请共享端本人返回桌面打开允许录屏的普通应用；受保护界面不会被显示。")}
  PalmButton("重新检查本机网络",onRefresh)
 }
