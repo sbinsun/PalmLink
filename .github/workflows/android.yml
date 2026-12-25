@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: 使用 JDK 17 构建
@@ -57,6 +57,7 @@ jobs:
       - name: 创建临时模拟器并安装
         run: |
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -124,6 +125,11 @@ jobs:
           tap('共享本机')
           find('本机 Tailscale IPv4')
           assert find('开启共享').get('enabled') == 'false', '未配置地址时不应允许共享'
+          adb('shell','settings','put','system','accelerometer_rotation','0')
+          adb('shell','settings','put','system','user_rotation','1')
+          find('本机 Tailscale IPv4')
+          adb('shell','settings','put','system','user_rotation','0')
+          find('开启共享')
           assert adb('shell','pidof','com.palmlink.app')
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
               print('v0.2.1 已校验并安装。已验证首次启动、拒绝相机后保留手动配对入口、返回与空地址禁止共享。未连接私人网络。', file=summary)
@@ -135,5 +141,5 @@ jobs:
             adb logcat -b crash -d -t 50
             adb emu kill
           else
-            tail -40 "$RUNNER_TEMP/avd.log" || true
+            grep -E "ERROR|PANIC" "$RUNNER_TEMP/avd.log" || true
           fi
