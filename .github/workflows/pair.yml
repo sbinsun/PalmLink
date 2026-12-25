@@ -1,0 +1,81 @@
+name: 双模拟器联调
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/android-pair]
+permissions:
+  contents: read
+concurrency:
+  group: android-pair-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pair:
+    name: 双端配对与视频首帧 · 隔离网络
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 准备公开安装包和仅限模拟器的测试网络
+        run: |
+          curl --fail --location --silent --show-error --retry 3 https://github.com/sbinsun/PalmLink/releases/download/v0.2.1/PalmLink.apk -o PalmLink.apk
+          echo '690d64dea4bc048a14733a3c9758ef9fe737360c2d4d795726ed43a0aa013e8e  PalmLink.apk' | sha256sum --check
+          cd tools/ci/pair
+          export PATH="$JAVA_HOME_17_X64/bin:$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          android="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir classes dex
+          javac -source 8 -target 8 -classpath "$android" -d classes Lab.java
+          d8 --min-api 29 --lib "$android" --output dex classes/dev/palmlink/lab/*.class
+          aapt2 link -I "$android" --manifest AndroidManifest.xml -o lab.apk
+          zip -jq lab.apk dex/classes.dex
+          keytool -genkeypair -keystore "$RUNNER_TEMP/lab.jks" -storepass android -alias lab -keyalg RSA -validity 1 -dname "CN=Emulator only"
+          apksigner sign --ks "$RUNNER_TEMP/lab.jks" --ks-pass pass:android lab.apk
+      - name: 启动两台临时 Android 15 设备
+        run: |
+          set -eu
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sudo chown "$USER" /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "$image" emulator platform-tools > "$RUNNER_TEMP/sdk.log"
+          adb start-server
+          for port in 5554 5556; do
+            echo no | avdmanager create avd -n "lab$port" -k "$image" --force --device pixel_6
+            if [[ ! -f "$ANDROID_AVD_HOME/lab$port.ini" ]]; then
+              ini=$(find "$HOME" -name "lab$port.ini" -print -quit)
+              test -f "$ini"
+              export ANDROID_AVD_HOME="$(dirname "$ini")"
+            fi
+            emulator -avd "lab$port" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -accel on -cores 2 -memory 2048 -camera-back none > "$RUNNER_TEMP/avd$port.log" 2>&1 &
+          done
+          for serial in emulator-5554 emulator-5556; do
+            for i in {1..120}; do
+              if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then break; fi
+              sleep 2
+            done
+            test "$(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" = "1"
+            adb -s "$serial" shell input keyevent 82
+            adb -s "$serial" shell wm size 720x1440
+            adb -s "$serial" shell wm density 240
+            adb -s "$serial" install PalmLink.apk
+            adb -s "$serial" install -t tools/ci/pair/lab.apk
+          done
+      - name: 仅通过本机端口互联，检查配对、授权、视频与终止
+        run: |
+          adb -s emulator-5554 forward tcp:42316 tcp:42316
+          adb -s emulator-5556 reverse tcp:42316 tcp:42316
+          python3 -u tools/ci/pair/check.py
+      - name: 关闭临时设备
+        if: always()
+        run: |
+          for port in 5554 5556; do
+            adb -s "emulator-$port" logcat -d -s PalmLab AndroidRuntime:E | tail -25 || true
+            adb -s "emulator-$port" emu kill || true
+            grep -E "ERROR|PANIC" "$RUNNER_TEMP/avd$port.log" | tail -5 || true
+          done

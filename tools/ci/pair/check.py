@@ -1,0 +1,116 @@
+"""End-to-end smoke test on two fresh AVDs. Never attach to a physical device."""
+import os
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+
+class Device:
+    def __init__(self, port):
+        self.serial = f"emulator-{port}"
+        assert self.shell("getprop", "ro.kernel.qemu") == "1"
+
+    def adb(self, *args):
+        out = subprocess.check_output(["adb", "-s", self.serial, *map(str, args)],
+                                      timeout=30, stderr=subprocess.STDOUT)
+        return out.decode().strip()
+
+    def shell(self, *args):
+        return self.adb("shell", *args)
+
+    def screen(self):
+        time.sleep(.65)
+        try:
+            path = "/data/local/tmp/lab.xml"
+            if "dumped" in self.shell("uiautomator", "dump", path):
+                data = self.adb("exec-out", "cat", path)
+                self.shell("rm", "-f", path)
+                return [n.attrib for n in ET.fromstring(data).iter("node")]
+        except (subprocess.CalledProcessError, ET.ParseError):
+            pass
+        return []
+
+    def find(self, *labels, tries=5):
+        for _ in range(tries):
+            nodes = self.screen()
+            for label in labels:
+                for n in nodes:
+                    if label in (n.get("text"), n.get("resource-id", "").split("/")[-1]):
+                        print(self.serial, label, n.get("enabled"))
+                        return n
+        # Only static UI labels. Never print codes, screen dumps, or live session data.
+        labels_seen = [n["text"] for n in nodes if n.get("text") and
+                       not re.search(r"[0-9A-Fa-f]{4}", n["text"])]
+        print(self.serial, labels_seen[:18])
+        raise AssertionError("Expected " + " or ".join(labels))
+
+    def tap(self, *labels):
+        n = self.find(*labels)
+        assert n["enabled"] == "true", "Disabled button: " + labels[0]
+        x, y, r, b = map(int, re.findall(r"\d+", n["bounds"]))
+        self.shell("input", "tap", (x + r) // 2, (y + b) // 2)
+
+    def input_text(self, label, text):
+        self.tap(label)
+        time.sleep(.8)
+        try:
+            self.shell("input", "text", text)
+        except subprocess.CalledProcessError:
+            raise AssertionError("Text input failed") from None
+        time.sleep(.5)
+        if "mInputShown=true" in self.shell("dumpsys", "input_method"):
+            self.shell("input", "keyevent", 4)
+
+    def wait_lab(self, state):
+        for _ in range(30):
+            if state in self.adb("logcat", "-d", "-s", "PalmLab"):
+                return
+            time.sleep(.5)
+        raise AssertionError("Emulator fixture did not start")
+
+    def lab(self, host):
+        self.shell("am", "start", "-W", "-n", "dev.palmlink.lab/.Lab", "--ez", "host", str(host).lower())
+        self.tap("OK", "button1")
+        self.wait_lab("Listening" if host else "Ready")
+
+    def open(self):
+        self.shell("am", "start", "-W", "-n", "com.palmlink.app/.MainActivity")
+
+
+def record(result):
+    print(result)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+        print("- " + result, file=f)
+
+
+host, client = Device(5554), Device(5556)
+host.lab(True)
+client.lab(False)
+host.wait_lab("Ready")
+record("两台模拟器建立隔离的测试网络，限定 PalmLink 和两个测试地址。")
+host.open()
+client.open()
+client.tap("连接临时设备")
+client.input_text("Tailscale IPv4", "100.64.0.1")
+host.tap("共享本机")
+host.tap("开启共享")
+host.tap("permission_allow_button")
+host.tap("开启共享")
+host.tap("Start now", "Start recording", "Start sharing", "button1")
+host.find("一次性配对码")
+rows = [n["text"] for n in host.screen() if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
+assert len(rows) == 2, "Expected two pairing code rows"
+client.input_text("当次配对码", "".join(rows).replace(" ", "").lower())
+del rows
+client.tap("请求连接")
+host.find("有设备请求查看")
+record("经 Android 通知和录屏对话框授权后，手动配对已到达共享端本次确认页。")
+host.tap("允许查看")
+client.find("仅查看", tries=10)
+host.find("正在共享本机")
+record("控制端收到视频帧并进入仅查看，共享端显示正在共享。")
+host.tap("立即停止共享")
+client.find("我的设备")
+host.find("开启共享")
+record("共享端主动停止，双方退出会话。未授权无障碍操作，未使用外部 Tailscale 网络。")
