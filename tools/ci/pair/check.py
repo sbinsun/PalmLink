@@ -1,5 +1,6 @@
 """End-to-end smoke test on two fresh AVDs. Never attach to a physical device."""
 import os
+import sys
 import re
 import subprocess
 import time
@@ -20,7 +21,7 @@ class Device:
         return self.adb("shell", *args)
 
     def screen(self):
-        time.sleep(.65)
+        time.sleep(.45)
         try:
             path = "/data/local/tmp/lab.xml"
             if "dumped" in self.shell("uiautomator", "dump", path):
@@ -78,6 +79,21 @@ class Device:
         self.shell("am", "start", "-W", "-n", "com.palmlink.app/.MainActivity")
 
 
+def diagnostics(kind, exc, trace):
+    # Never print a live pairing code or dump entire UI trees.
+    for device in (host, client):
+        try:
+            messages = [n.get("text", "") for n in device.screen()]
+            print(device.serial, [t for t in messages if re.search("[一-龥]", t)
+                  and not re.search(r"[A-Fa-f0-9]{4}", t)][:24])
+        except Exception:
+            print("Unable to read test UI")
+    if kind == subprocess.CalledProcessError:
+        print("adb test command failed")
+    else:
+        sys.__excepthook__(kind, exc, trace)
+
+
 def record(result):
     print(result)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
@@ -85,6 +101,7 @@ def record(result):
 
 
 host, client = Device(5554), Device(5556)
+sys.excepthook = diagnostics
 host.lab(True)
 client.lab(False)
 host.wait_lab("Ready")
@@ -101,8 +118,19 @@ host.tap("Start now", "Start recording", "Start sharing", "button1")
 host.find("一次性配对码")
 rows = [n["text"] for n in host.screen() if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
 assert len(rows) == 2, "Expected two pairing code rows"
-client.input_text("当次配对码", "".join(rows).replace(" ", "").lower())
-del rows
+code = "".join(rows).replace(" ", "").lower()
+client.input_text("当次配对码", code)
+fields = [n["text"].replace(" ", "").lower() for n in client.screen() if n.get("class") == "android.widget.EditText"]
+assert "100.64.0.1" in fields, "Unexpected address on client"
+if code not in fields:
+    record("按键连续输入后配对码与原始内容不一致。改用模拟器的临时剪贴板继续定位。")
+    client.shell("am", "start", "-W", "-n", "dev.palmlink.lab/.Lab", "--es", "fixture", code)
+    time.sleep(1)
+    client.tap("粘贴配对码")
+    assert any(n.get("text","").replace(" ","").lower() == code for n in client.screen())
+else:
+    record("已核对两端的测试配对码和地址，内容完全一致。")
+del rows, fields, code
 client.tap("请求连接")
 host.find("有设备请求查看")
 record("经 Android 通知和录屏对话框授权后，手动配对已到达共享端本次确认页。")

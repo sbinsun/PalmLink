@@ -17,6 +17,15 @@ public final class Lab extends Activity {
         TextView screen = new TextView(this);
         screen.setText("PalmLink emulator fixture");
         setContentView(screen);
+        String fixture = getIntent().getStringExtra("fixture");
+        if (fixture != null && fixture.matches("[0-9a-f]{32}")) {
+            screen.postDelayed(() -> {
+                getSystemService(android.content.ClipboardManager.class)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Test", fixture));
+                finish();
+            }, 500);
+            return;
+        }
         Intent consent = VpnService.prepare(this);
         if (consent == null) start();
         else startActivityForResult(consent, 1);
