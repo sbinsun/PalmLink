@@ -55,7 +55,8 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
                 // Enumerate interfaces directly. Only authenticated VPN endpoints may
                 // be signalled or selected; Controller and ShareService watch the VPN.
                 disableNetworkMonitor=true
-                networkIgnoreMask=PeerConnectionFactory.Options.ADAPTER_TYPE_LOOPBACK
+                // Do not let Wi-Fi or cellular probe the peer as an alternative path.
+                networkIgnoreMask=PeerConnectionFactory.Options.ADAPTER_TYPE_VPN.inv()
                 disableEncryption=false
             })
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext,true,true))
@@ -65,6 +66,7 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
             sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType=PeerConnection.IceTransportsType.ALL
             networkPreference=PeerConnection.AdapterType.VPN
+            tcpCandidatePolicy=PeerConnection.TcpCandidatePolicy.DISABLED
         }
         pc=requireNotNull(factory.createPeerConnection(cfg,object:PeerConnection.Observer {
             override fun onSignalingChange(s:PeerConnection.SignalingState) {}
@@ -100,6 +102,10 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
                     val verified=endpoints.selectedPair(event.local.sdp,event.remote.sdp)
                     readiness.pathVerified(verified)
                     if(!verified) {
+                        // No IPs, ports, raw SDP or session identifiers in diagnostics.
+                        android.util.Log.w("PalmMedia", "Rejected pair. Local=" +
+                            endpoints.localCandidate(event.local.sdp) + ", remote=" +
+                            endpoints.peerCandidate(event.remote.sdp))
                         connected(false)
                         ended(MediaFailure.PATH.message)
                     } else markReady()
