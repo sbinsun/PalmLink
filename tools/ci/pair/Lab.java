@@ -19,11 +19,13 @@ public final class Lab extends Activity {
         setContentView(screen);
         String fixture = getIntent().getStringExtra("fixture");
         if (fixture != null && fixture.matches("[0-9a-f]{32}")) {
-            screen.postDelayed(() -> {
+            screen.setText("Copy test code");
+            screen.setGravity(android.view.Gravity.CENTER);
+            screen.setOnClickListener(v -> {
                 getSystemService(android.content.ClipboardManager.class)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Test", fixture));
                 finish();
-            }, 500);
+            });
             return;
         }
         Intent consent = VpnService.prepare(this);

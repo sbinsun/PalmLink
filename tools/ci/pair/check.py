@@ -124,13 +124,9 @@ fields = [n["text"].replace(" ", "").lower() for n in client.screen() if n.get("
 assert "100.64.0.1" in fields, "Unexpected address on client"
 if code not in fields:
     record("按键连续输入后配对码与原始内容不一致。改用模拟器的临时剪贴板继续定位。")
-    client.shell("am", "start", "-W", "-n", "dev.palmlink.lab/.Lab", "--es", "fixture", code)
+    client.shell("am", "start", "-W", "-f", "0x18000000", "-n", "dev.palmlink.lab/.Lab", "--es", "fixture", code)
+    client.tap("Copy test code")
     time.sleep(1.5)
-    client.shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
-                 "-f", "0x10200000", "-n", "com.palmlink.app/.MainActivity")
-    if not any(n.get("text") == "粘贴配对码" for n in client.screen()):
-        client.tap("连接临时设备")
-        client.input_text("Tailscale IPv4", "100.64.0.1")
     client.tap("粘贴配对码")
     assert any(n.get("text","").replace(" ","").lower() == code for n in client.screen())
 else:
