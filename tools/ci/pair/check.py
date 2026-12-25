@@ -126,9 +126,18 @@ def connect(first):
         host.tap("permission_allow_button")
         host.tap("开启共享")
     host.tap("Start now", "Start recording", "Start sharing", "button1")
-    host.find("一次性配对码")
-    rows = [n["text"] for n in host.screen() if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
-    assert len(rows) == 2, "Expected two pairing code rows"
+    # The countdown can change during a UI dump. Require one complete snapshot
+    # and never join partial codes from different frames.
+    for _ in range(6):
+        nodes = host.screen()
+        if not any(n.get("text") == "一次性配对码" for n in nodes):
+            continue
+        rows = [n["text"] for n in nodes if re.fullmatch(r"[A-F0-9]{4}(?: [A-F0-9]{4}){3}", n.get("text", ""))]
+        if len(rows) == 2:
+            break
+    else:
+        raise AssertionError("Expected title and two pairing code rows in one snapshot")
+    del nodes
     code = "".join(rows).replace(" ", "").lower()
     client.input_text("当次配对码", code)
     fields = [n["text"].replace(" ", "").lower() for n in client.screen() if n.get("class") == "android.widget.EditText"]
