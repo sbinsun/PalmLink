@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-${{ github.ref }}
+  group: palmlink-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -57,10 +57,20 @@ jobs:
       - name: 创建临时模拟器并安装
         run: |
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sudo chown "$USER" /dev/kvm
           image="system-images;android-35;google_apis;x86_64"
           sdkmanager "$image" "emulator" "platform-tools" > "$RUNNER_TEMP/sdk.log"
           echo no | avdmanager create avd -n palm -k "$image" --force --device pixel_6
+          if [[ ! -f "$ANDROID_AVD_HOME/palm.ini" ]]; then
+            ini=$(find "$HOME" -name palm.ini -print -quit)
+            test -f "$ini"
+            export ANDROID_AVD_HOME="$(dirname "$ini")"
+          fi
+          emulator -list-avds | grep -Fx palm
           adb start-server
           emulator -avd palm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -camera-back emulated -accel on > "$RUNNER_TEMP/avd.log" 2>&1 &
           avd=$!
@@ -71,6 +81,8 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
           adb shell input keyevent 82
+          adb shell wm size 1080x2400
+          adb shell wm density 400
           adb install PalmLink.apk
           adb shell am start -W -n com.palmlink.app/.MainActivity
       - name: 首次启动、相机拒绝、返回与无 VPN 保护
@@ -92,6 +104,9 @@ jobs:
                       if label in (node.get('text'),node.get('content-desc'),node.get('resource-id','').split('/')[-1]):
                           print('已找到', label, node.get('bounds'), flush=True)
                           return node
+              print(adb('shell','dumpsys','activity','top').split('ACTIVITY ')[-1].splitlines()[0])
+              if 'tree' in locals():
+                  print([n.get('text') for n in tree.iter('node') if n.get('text')][:20])
               raise AssertionError('界面缺少 ' + label)
 
           def tap(label):
