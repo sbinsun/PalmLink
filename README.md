@@ -74,6 +74,8 @@
 
 [双模拟器工作流](.github/workflows/pair.yml)从源码构建，启动两个独立的 Android 15 模拟器，通过仅支持这两个测试地址的隔离网络联调。测试工具位于 `tools/ci/pair`，不打入应用。流程检查逐字符输入、配对、系统录屏确认、视频首帧、返回桌面和停止共享。它不接入私人 Tailscale 网络，也不启用无障碍操作。
 
+[开发版 188db93 的代码检查](https://github.com/sbinsun/PalmLink/actions/runs/51790935065)通过。[双模拟器复测](https://github.com/sbinsun/PalmLink/actions/runs/51790935041/attempts/2)中，两次配对都收到了视频首帧。共享端主动停止后，双方用新码重连成功。断开测试网络后，两端都退出了会话，共享服务也已停止。首次运行时测试工具未能读取完整配对码，复测使用相同源码。该结果只覆盖隔离环境的测试签名包，尚未验证发布签名包、真机手势或真实跨网连接。
+
 <details>
 <summary>核对 v0.2.1 安装包</summary>
 
