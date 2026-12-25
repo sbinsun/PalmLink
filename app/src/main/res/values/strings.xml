@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">PalmLink</string>
+    <string name="accessibility_description">仅在本人主动授权并持续可见的 PalmLink 屏幕共享会话中执行点击、长按、滑动和导航。不会读取或发送文字，不处理密码。停止共享、锁屏或断开时失效。可随时在系统设置关闭。</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#167D72</item>
+    </style>
+</resources>
