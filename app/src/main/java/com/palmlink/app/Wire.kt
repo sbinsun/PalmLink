@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class Wire internal constructor(private val onReady:(String)->Unit, private val onMessage:(String)->Unit,private val onClosed:(String)->Unit, private val writer:ScheduledExecutorService=Executors.newSingleThreadScheduledExecutor()) {
     companion object { 
         const val PORT=38467
+        // The host closes first on local stop. Rebind the same private endpoint
+        // while a previous connection is in TIME_WAIT, without SO_REUSEPORT.
+        internal fun newListener() = ServerSocket().apply { reuseAddress=true }
         private val closeTimer=Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r,"PalmLinkClose").apply { isDaemon=true }
         }
@@ -33,9 +36,8 @@ class Wire internal constructor(private val onReady:(String)->Unit, private val 
         reader.execute {
             try {
                 val s=if(host) {
-                    val srv=ServerSocket().also { listener=it }
+                    val srv=newListener().also { listener=it }
                     if(closed.get()) { srv.close(); return@execute }
-                    srv.reuseAddress=false
                     srv.bind(InetSocketAddress(InetAddress.getByName(ip),PORT),1)
                     srv.soTimeout=120_000
                     srv.accept().also { socket=it; srv.close(); listener=null }

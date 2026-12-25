@@ -10,6 +10,24 @@ import java.util.concurrent.atomic.AtomicInteger
 class NetworkSessionTest {
     private fun candidate(ip: String, type: String = "host") =
         "candidate:1 1 udp 123 $ip 42000 typ $type"
+    @Test fun localStopAllowsImmediatePairingAgain() {
+        val address=java.net.InetAddress.getLoopbackAddress()
+        val port=Wire.newListener().use { first ->
+            first.bind(java.net.InetSocketAddress(address,0),1)
+            val port=first.localPort
+            java.net.Socket(address,port).use { client ->
+                client.soTimeout=2000
+                first.accept().use { accepted -> accepted.shutdownOutput() }
+                assertEquals(-1,client.getInputStream().read())
+            }
+            port
+        }
+        Wire.newListener().use { second ->
+            second.bind(java.net.InetSocketAddress(address,port),1)
+            assertTrue(second.isBound)
+            assertEquals(address,second.inetAddress)
+        }
+    }
     @Test fun exactAuthenticatedEndpoints() {
         val path=WireEndpoints("100.64.10.5","100.64.10.7")
         assertTrue(path.localCandidate(candidate(path.localIp)))
