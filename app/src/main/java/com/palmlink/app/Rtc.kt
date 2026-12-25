@@ -28,6 +28,7 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     private var localDescriptionSent=false
     private val frameSeen=AtomicBoolean(false)
     private val readiness=MediaReadiness()
+    private var pathGeneration=0L
     private var videoReady=false
     private val frameSink=VideoSink { frame ->
         if(!stopped && frame.rotatedWidth>0 && frame.rotatedHeight>0) {
@@ -98,20 +99,17 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
             override fun onIceCandidatesRemoved(c:Array<out IceCandidate>) {}
             override fun onSelectedCandidatePairChanged(event:CandidatePairChangeEvent) {
                 post {
+                    val generation=++pathGeneration
                     val verified=endpoints.selectedPair(event.local.sdp,event.remote.sdp)
                     readiness.pathVerified(verified)
-                    if(!verified) {
-                        // Report classifications only. No addresses, ports or raw SDP.
-                        val remoteParts=event.remote.sdp.trim().split(Regex("\\s+"))
-                        android.util.Log.w("PalmMedia", "Rejected pair: local=" +
-                            exactTailnetCandidate(event.local.sdp,endpoints.localIp,true) +
-                            " remoteIP=" + (remoteParts.getOrNull(4)==endpoints.peerIp) +
-                            " reflexive=" + (remoteParts.getOrNull(7)=="prflx") +
-                            " host=" + (remoteParts.getOrNull(7)=="host") +
-                            " foundation=" + (remoteParts.first().length>10))
-                        connected(false)
-                        ended(MediaFailure.PATH.message)
-                    } else markReady()
+                    val peer=event.remote.sdp.trim().split(Regex("\\s+"))
+                    when {
+                        verified -> markReady()
+                        !videoReady && peer.getOrNull(7)=="prflx" &&
+                            exactTailnetCandidate(event.local.sdp,endpoints.localIp,true) ->
+                            verifySelectedTransport(generation,6)
+                        else -> rejectPath()
+                    }
                 }
             }
             override fun onAddStream(s:MediaStream) { s.videoTracks.firstOrNull()?.let { t->post { attachTrack(t) } } }
@@ -127,6 +125,36 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
         }))
         main.postDelayed({ if(!stopped && !videoReady) readiness.timeout()?.let { ended(it.message) } },30_000)
     }
+    private fun rejectPath() {
+        pathGeneration++
+        connected(false)
+        ended(MediaFailure.PATH.message)
+    }
+
+    // The initial peer-reflexive event may hide the peer IP until SDP arrives.
+    // Never infer it from signaling. Inspect only the active transport's pair.
+    private fun verifySelectedTransport(generation:Long, attempts:Int) {
+        main.postDelayed({
+            if(!stopped && generation==pathGeneration) {
+                pc.getStats { report ->
+                    val stats=report.statsMap.mapValues { (_,s) -> IceReport(s.type,s.members) }
+                    post {
+                        if(generation==pathGeneration) {
+                            when {
+                                endpoints.matchesTransport(stats) -> {
+                                    readiness.pathVerified(true)
+                                    markReady()
+                                }
+                                attempts>1 -> verifySelectedTransport(generation,attempts-1)
+                                else -> rejectPath()
+                            }
+                        }
+                    }
+                }
+            }
+        },500)
+    }
+
     private fun attachTrack(track:VideoTrack) {
         if(remote?.id()==track.id()) return
         renderer?.let { remote?.removeSink(it) }; remote?.removeSink(frameSink); remote=track
