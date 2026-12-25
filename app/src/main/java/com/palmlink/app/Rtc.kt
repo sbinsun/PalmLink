@@ -25,7 +25,7 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
     private var remoteSetting=false
     private val iceQueue=ArrayList<IceCandidate>()
     @Volatile private var stopped=false
-    private val tailCandidateFound=AtomicBoolean(false)
+    private var localDescriptionSent=false
     private val frameSeen=AtomicBoolean(false)
     private val readiness=MediaReadiness()
     private var videoReady=false
@@ -90,11 +90,10 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
             } }
             override fun onIceConnectionReceivingChange(v:Boolean) {}
             override fun onIceGatheringChange(s:PeerConnection.IceGatheringState) {
-                if(s==PeerConnection.IceGatheringState.COMPLETE && !tailCandidateFound.get())
-                    failure(MediaFailure.NO_CANDIDATE)
+                if(s==PeerConnection.IceGatheringState.COMPLETE) post { publishLocalDescription() }
             }
             override fun onIceCandidate(c:IceCandidate) {
-                if(!stopped && endpoints.localCandidate(c.sdp)) { tailCandidateFound.set(true); send(JSONObject().put("type","ice").put("mid",c.sdpMid).put("index",c.sdpMLineIndex).put("sdp",c.sdp).toString()) }
+                // Send candidates together with the SDP, never ahead of the description.
             }
             override fun onIceCandidatesRemoved(c:Array<out IceCandidate>) {}
             override fun onSelectedCandidatePairChanged(event:CandidatePairChangeEvent) {
@@ -102,10 +101,14 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
                     val verified=endpoints.selectedPair(event.local.sdp,event.remote.sdp)
                     readiness.pathVerified(verified)
                     if(!verified) {
-                        // No IPs, ports, raw SDP or session identifiers in diagnostics.
-                        android.util.Log.w("PalmMedia", "Rejected pair. Local=" +
-                            endpoints.localCandidate(event.local.sdp) + ", remote=" +
-                            endpoints.peerCandidate(event.remote.sdp))
+                        // Report classifications only. No addresses, ports or raw SDP.
+                        val remoteParts=event.remote.sdp.trim().split(Regex("\\s+"))
+                        android.util.Log.w("PalmMedia", "Rejected pair: local=" +
+                            exactTailnetCandidate(event.local.sdp,endpoints.localIp,true) +
+                            " remoteIP=" + (remoteParts.getOrNull(4)==endpoints.peerIp) +
+                            " reflexive=" + (remoteParts.getOrNull(7)=="prflx") +
+                            " host=" + (remoteParts.getOrNull(7)=="host") +
+                            " foundation=" + (remoteParts.first().length>10))
                         connected(false)
                         ended(MediaFailure.PATH.message)
                     } else markReady()
@@ -155,11 +158,22 @@ class Rtc(private val context:Context, private val endpoints:WireEndpoints, priv
         },MediaConstraints())
     }
     private fun setLocal(d:SessionDescription) {
-        // SDP may contain gathered candidate text. Do not transmit non-tailnet candidates.
+        pc.setLocalDescription(SimpleSdp(),d)
+    }
+
+    /** On a private network we need no STUN servers. Wait for the matching host
+     * candidate before advertising the offer or answer, so both descriptions
+     * carry the authenticated endpoint when connectivity checks start. */
+    private fun publishLocalDescription() {
+        if(stopped || localDescriptionSent) return
+        val d=pc.localDescription ?: return failure(MediaFailure.SDP)
         val filtered=scopedSdp(d.description,endpoints::localCandidate)
-        pc.setLocalDescription(object:SimpleSdp(){
-            override fun onSetSuccess() { if(!stopped)send(JSONObject().put("type",d.type.canonicalForm()).put("sdp",filtered).toString()) }
-        },d)
+        if(filtered.lineSequence().none { it.startsWith("a=candidate:") }) {
+            failure(MediaFailure.NO_CANDIDATE)
+            return
+        }
+        localDescriptionSent=true
+        send(JSONObject().put("type",d.type.canonicalForm()).put("sdp",filtered).toString())
     }
     fun receive(message:JSONObject) {
         val kind=message.optString("type")
