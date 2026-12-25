@@ -1,0 +1,124 @@
+name: Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'gradlew'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/android.yml'
+      - 'tools/ci/**'
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 编译、单元测试与静态检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 使用 JDK 17 构建
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./gradlew --no-daemon --max-workers=2 testDebugUnitTest assembleDebug lintDebug
+      - name: 汇总测试结果
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          print('| 测试类 | 总数 | 失败 | 错误 | 跳过 |')
+          print('|----|--:|--:|--:|--:|')
+          for file in sorted(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')):
+              suite = ET.parse(file).getroot()
+              print('|', suite.get('name').split('.')[-1], '|', ' | '.join(suite.get(k,'0') for k in ('tests','failures','errors','skipped')), '|')
+          PY
+
+  published-apk:
+    name: 已发布 APK · Android 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: 从 Release 下载并校验安装包
+        run: |
+          curl --fail --location --silent --show-error --retry 3 https://github.com/sbinsun/PalmLink/releases/download/v0.2.1/PalmLink.apk -o PalmLink.apk
+          echo '690d64dea4bc048a14733a3c9758ef9fe737360c2d4d795726ed43a0aa013e8e  PalmLink.apk' | sha256sum --check
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose PalmLink.apk
+      - name: 创建临时模拟器并安装
+        run: |
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sudo chown "$USER" /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "$image" "emulator" "platform-tools" > "$RUNNER_TEMP/sdk.log"
+          echo no | avdmanager create avd -n palm -k "$image" --force --device pixel_6
+          adb start-server
+          emulator -avd palm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -camera-back emulated -accel on > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avd=$!
+          for i in {1..150}; do
+            if ! kill -0 "$avd" 2>/dev/null; then tail -50 "$RUNNER_TEMP/avd.log"; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell input keyevent 82
+          adb install PalmLink.apk
+          adb shell am start -W -n com.palmlink.app/.MainActivity
+      - name: 首次启动、相机拒绝、返回与无 VPN 保护
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, time
+          import xml.etree.ElementTree as ET
+
+          def adb(*args):
+              return subprocess.check_output(['adb', *map(str,args)], timeout=25).decode().strip()
+
+          def find(label):
+              for _ in range(5):
+                  time.sleep(.6)
+                  if 'dumped' not in adb('shell','uiautomator','dump','/sdcard/palm.xml'):
+                      continue
+                  tree = ET.fromstring(adb('exec-out','cat','/sdcard/palm.xml'))
+                  for node in tree.iter('node'):
+                      if label in (node.get('text'),node.get('content-desc'),node.get('resource-id','').split('/')[-1]):
+                          print('已找到', label, node.get('bounds'), flush=True)
+                          return node
+              raise AssertionError('界面缺少 ' + label)
+
+          def tap(label):
+              node = find(label)
+              x,y,r,b = map(int,re.findall(r'\d+',node.get('bounds')))
+              adb('shell','input','tap',(x+r)//2,(y+b)//2)
+
+          find('添加设备')
+          tap('连接临时设备')
+          tap('扫码填入配对信息')
+          tap('permission_deny_button')
+          find('相机未授权，仍可手动输入或粘贴配对码。')
+          find('当次配对码')
+          adb('shell','input','keyevent','4')
+          tap('共享本机')
+          find('本机 Tailscale IPv4')
+          assert find('开启共享').get('enabled') == 'false', '未配置地址时不应允许共享'
+          assert adb('shell','pidof','com.palmlink.app')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              print('v0.2.1 已校验并安装。已验证首次启动、拒绝相机后保留手动配对入口、返回与空地址禁止共享。未连接私人网络。', file=summary)
+          PY
+      - name: 检查崩溃并关闭模拟器
+        if: always()
+        run: |
+          if adb get-state >/dev/null 2>&1; then
+            adb logcat -b crash -d -t 50
+            adb emu kill
+          else
+            tail -40 "$RUNNER_TEMP/avd.log" || true
+          fi
