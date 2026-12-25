@@ -37,8 +37,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -255,13 +261,30 @@ class MainActivity:ComponentActivity() {
  OutlinedTextField(model,{model=it.take(40)},label={Text("机型（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
  PalmButton("保存设备",{onSave(alias,address,model)},enabled=alias.isNotBlank()&&tailnetIp(address)&&!duplicate&&book.devices.size<100)
 }
+/** Group only the rendered hex digits. Keep raw characters and selection in the
+ * editor; both visual positions on either side of an inserted space map to the
+ * same raw boundary. Literal pasted separators and invalid input stay editable. */
+internal val PairCodeVisualTransformation=VisualTransformation { raw->
+ val text=raw.text
+ if(text.length>64||text.any{it !in "0123456789abcdefABCDEF"})TransformedText(raw,OffsetMapping.Identity)
+ else {
+  val spaces=(text.length-1).coerceAtLeast(0)/4
+  TransformedText(AnnotatedString(formatPairCode(text)),object:OffsetMapping{
+   override fun originalToTransformed(offset:Int)=offset+minOf(offset/4,spaces)
+   override fun transformedToOriginal(offset:Int)=offset-offset/5
+  })
+ }
+}
 @Composable internal fun PairForm(device:DeviceEntry?,previewScan:PairQr?=null,scanNotice:String="",onScan:()->Unit={},onConsumed:()->Unit={},onConnect:(String,String)->Unit){
- var address by remember(device){mutableStateOf(device?.address?:"")};var code by remember{mutableStateOf("")}
+ var address by remember(device){mutableStateOf(device?.address?:"")}
+ // No saveable state or formatter feedback: retain exactly the IME's text and selection.
+ var codeInput by remember{mutableStateOf(TextFieldValue())}
+ val code=normalizePairCode(codeInput.text)
  var hint by remember{mutableStateOf("")}
  LaunchedEffect(previewScan){
   if(previewScan!=null){
    if(device==null||device.address==previewScan.address){
-    address=previewScan.address;code=previewScan.code
+    address=previewScan.address;codeInput=TextFieldValue(previewScan.code,TextRange(previewScan.code.length))
     hint="已填入扫码信息。请核对 Tailscale 地址后，主动点击请求连接。"
    }else hint="二维码地址与已选设备不一致。"
    onConsumed()
@@ -274,10 +297,10 @@ class MainActivity:ComponentActivity() {
  if(scanNotice.isNotBlank())Secondary(scanNotice)
  if(device!=null)PalmCard{Text("Tailscale 地址",style=MaterialTheme.typography.labelMedium);Text(address,fontFamily=FontFamily.Monospace)}
  else OutlinedTextField(address,{address=it.trim().take(15)},label={Text("Tailscale IPv4")},singleLine=true,modifier=Modifier.fillMaxWidth())
- OutlinedTextField(formatPairCode(code),{code=normalizePairCode(it).take(64);hint=""},label={Text("当次配对码")},textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=FontFamily.Monospace),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Ascii),modifier=Modifier.fillMaxWidth(),minLines=2,maxLines=3,supportingText={Text(if(code.length>32||code.any{it !in "0123456789abcdef"})"格式无效，需要 32 位十六进制码" else "${code.length}/32 位 · 支持粘贴或空格分组")})
+ OutlinedTextField(codeInput,{if(it.text!=codeInput.text)hint="";codeInput=it},visualTransformation=PairCodeVisualTransformation,label={Text("当次配对码")},textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=FontFamily.Monospace),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Ascii),modifier=Modifier.fillMaxWidth(),minLines=2,maxLines=3,supportingText={Text(if(code.length>32||code.any{it !in "0123456789abcdef"})"格式无效，需要 32 位十六进制码" else "${code.length}/32 位 · 支持粘贴或空格分组")})
  PalmOutline("粘贴配对码",{
   val clip=context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
-  if(clip!=null){val c=normalizePairCode(clip);if(validCode(c)){code=c;hint=""}else hint="剪贴板不是有效的 32 位配对码。"}else hint="剪贴板中没有可用的配对码。"
+  if(clip!=null){val c=normalizePairCode(clip);if(validCode(c)){codeInput=TextFieldValue(c,TextRange(c.length));hint=""}else hint="剪贴板不是有效的 32 位配对码。"}else hint="剪贴板中没有可用的配对码。"
  })
  if(hint.isNotBlank())Secondary(hint)
  PalmButton("请求连接",{if(tailnetIp(address)&&validCode(code)){onConnect(address,code)}},enabled=tailnetIp(address)&&validCode(code))
