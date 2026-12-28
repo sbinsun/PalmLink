@@ -72,7 +72,11 @@ data class Action(val kind:String, val coordinates:List<Float> = emptyList(),val
 }
 
 /** Authenticated, ordered, encrypted, size-bounded channel over a single tailnet TCP connection. */
-class SecureLink private constructor(private val input:DataInputStream, private val output:DataOutputStream, private val sendKey:ByteArray,private val recvKey:ByteArray) {
+class SecureLink private constructor(
+    private val input:DataInputStream, private val output:DataOutputStream,
+    private val sendKey:ByteArray, private val recvKey:ByteArray,
+    internal val direct:Boolean, internal val trustSecret:String
+) {
     private var tx=0L; private var rx=0L
     private fun cipher(mode:Int,k:ByteArray,n:Long):Cipher {
         require(n >= 0)
@@ -91,17 +95,38 @@ class SecureLink private constructor(private val input:DataInputStream, private 
     }
     companion object {
         const val MAX=512*1024
-        private val magic="PALMLINK1".toByteArray()
-        fun server(s:Socket,code:String):SecureLink = handshake(s,code,true)
-        fun client(s:Socket,code:String):SecureLink = handshake(s,code,false)
-        private fun handshake(s:Socket,code:String,server:Boolean):SecureLink {
-            val ps=key(code); val i=DataInputStream(BufferedInputStream(s.getInputStream())); val o=DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+        private val pairingMagic="PALMLINK1".toByteArray()
+        private val directMagic="PALMLINKD".toByteArray()
+        fun server(s:Socket,code:String):SecureLink = server(s,code) { null }
+        fun client(s:Socket,code:String):SecureLink = client(s,code,false)
+        internal fun server(s:Socket,code:String,lookup:(String)->String?):SecureLink =
+            handshake(s,code,server=true,requestDirect=false,lookup=lookup)
+        internal fun client(s:Socket,code:String,direct:Boolean):SecureLink =
+            handshake(s,code,server=false,requestDirect=direct) { null }
+
+        private fun handshake(s:Socket,code:String,server:Boolean,requestDirect:Boolean,lookup:(String)->String?):SecureLink {
+            val i=DataInputStream(BufferedInputStream(s.getInputStream()))
+            val o=DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            // Bind the mode to all authentication proofs and traffic keys. A failed direct
+            // handshake must never try the QR code or reuse a client-supplied identity.
+            val direct=if(server) {
+                val m=ByteArray(pairingMagic.size)
+                i.readFully(m)
+                when {
+                    m.contentEquals(pairingMagic) -> false
+                    m.contentEquals(directMagic) -> true
+                    else -> throw IllegalArgumentException("Unknown protocol")
+                }
+            } else requestDirect
+            val magic=if(direct) directMagic else pairingMagic
+            val credential=if(server && direct) requireNotNull(lookup(requireNotNull(s.inetAddress.hostAddress))) else code
+            val ps=key(credential)
             val a=ByteArray(32); val b=ByteArray(32)
             fun proof(label:String)=hmac(ps,magic+label.toByteArray()+a+b)
             fun write(bytes:ByteArray) { o.write(bytes); o.flush() }
             fun read(bytes:ByteArray) { i.readFully(bytes) }
             if(server) {
-                val m=ByteArray(magic.size); read(m); require(MessageDigest.isEqual(m,magic)); read(a)
+                read(a)
                 rng.nextBytes(b); write(b); write(proof("host"))
                 val p=ByteArray(32); read(p); require(MessageDigest.isEqual(p,proof("controller"))) {"Pairing failed"}
             } else {
@@ -109,7 +134,11 @@ class SecureLink private constructor(private val input:DataInputStream, private 
                 val p=ByteArray(32); read(p); require(MessageDigest.isEqual(p,proof("host"))) {"Pairing failed"}; write(proof("controller"))
             }
             val h=proof("host-to-controller"); val c=proof("controller-to-host")
-            return SecureLink(i,o,if(server)h else c,if(server)c else h)
+            // Both peers derive the same independent credential for this pairing.
+            // It is never sent, and storage still requires local consent in the app.
+            val secret=if(direct) credential else proof("trusted-device-v1").copyOf(16)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            return SecureLink(i,o,if(server)h else c,if(server)c else h,direct,secret)
         }
     }
 }

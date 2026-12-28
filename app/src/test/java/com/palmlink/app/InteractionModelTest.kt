@@ -2,6 +2,17 @@ package com.palmlink.app
 import org.junit.Assert.*
 import org.junit.Test
 class InteractionModelTest {
+ @Test fun firstFrameSavesOnlyOptedInDevicesAndKeepsNames() {
+  val ip="100.64.0.1"
+  val empty=DeviceBook()
+  assertEquals(empty,empty.successfulConnection(ip,1L,false))
+  val first=empty.successfulConnection(ip,2L,true)
+  assertEquals(ip,first.devices.single().address)
+  val second=first.rename(ip,"三星").successfulConnection(ip,3L,true)
+  assertEquals("三星",second.devices.single().alias)
+  assertEquals(listOf(3L,2L),second.history.map{it.time})
+ }
+
  @Test fun pairingPastesAndGroups() {
   val raw="0123 4567-89AB CDEF 0123 4567 89ab cdef"
   assertEquals("0123456789abcdef0123456789abcdef",normalizePairCode(raw))

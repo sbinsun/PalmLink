@@ -52,6 +52,24 @@ class PalmRenderTest {
   val dir=File("build/palmlink-rendered");dir.mkdirs()
   File(dir,name).outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)}
  }
+ @Test fun trustedCardAndButtonBothRequestDirectConnection(){
+  val ip="100.64.0.1"
+  val fixture=DeviceBook().add("三星",ip,"")
+  val requests=mutableListOf<DeviceEntry?>()
+  rule.setContent{Shell("light",0){DevicePage(fixture,{},{requests.add(it)},{},{},{},"未连接",trusted=setOf(ip))}}
+  rule.onNodeWithText("三星").performClick()
+  rule.onNodeWithText("直接连接").performClick()
+  rule.runOnIdle{assertEquals(listOf(ip,ip),requests.map{it?.address})}
+ }
+ @Test fun oneTimeApprovalDoesNotTrustTheViewer(){
+  val fixture=HostUi(active=true,pending=true,address="100.64.0.1",peer="100.64.0.2",remaining=59)
+  var once=0
+  var trusted=0
+  rule.setContent{Shell("light",1){SharePage(fixture,fixture.address,{},"测试手机",true,{},{},{once++},{},{},{},{},{},"",canTrust=true,onTrust={trusted++})}}
+  rule.onNodeWithText("信任并允许查看").assertIsDisplayed()
+  rule.onNodeWithText("仅本次查看").performClick()
+  rule.runOnIdle { assertEquals(1,once);assertEquals(0,trusted) }
+ }
  @Test fun emptyLight(){
   rule.setContent{Shell("light",0){DevicePage(DeviceBook(),{},{},{},{},{},"未连接")}}
   rule.onAllNodesWithText("我的设备").assertCountEquals(2)

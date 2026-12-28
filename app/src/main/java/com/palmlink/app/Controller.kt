@@ -12,6 +12,14 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 class Controller(private val context:Context) {
+    internal var persistTrust:(String,String)->Unit={_,_->}
+    internal val trustNotice=mutableStateOf("")
+    internal val failure=mutableStateOf("")
+    internal var rememberDevice=false
+        private set
+    internal var direct=false
+        private set
+    private var trustRequested=false
     private val main=Handler(Looper.getMainLooper())
     val status=mutableStateOf("未连接")
     val active=mutableStateOf(false)
@@ -30,21 +38,35 @@ class Controller(private val context:Context) {
     private var wire:Wire?=null
     private var startX=0f; private var startY=0f; private var downTime=0L; private var validDown=false
 
-    fun connect(ip:String,code:String):Boolean {
+    fun connect(ip:String,code:String,remember:Boolean=false,direct:Boolean=false):Boolean {
+        failure.value=""
         if(active.value||!tailnetIp(ip)||!validCode(code)) return false
         val path=TailnetPath.resolve(context)
         if(path==null || path.localIp==ip) {
-            status.value="未找到唯一可用的本机 Tailscale VPN IPv4 地址，请检查 Tailscale 并确认目标是另一台设备。"
+            status.value=if(path==null) "请求未发出。请先连接 Tailscale，并确认本机只有一个可用的 VPN 地址。"
+                else "请求未发出。填写的是本机地址，请改用共享手机的 Tailscale 地址。"
             return false
         }
         peerAddress.value=ip; localAddress.value=path.localIp
         val gen=++generation
-        active.value=true; status.value="正在通过 Tailscale 配对"
+        rememberDevice=remember || direct
+        this.direct=direct
+        trustRequested=remember && !direct
+        trustNotice.value=""
+        active.value=true; status.value="正在联系共享手机，请保持对方的共享页开启"
         val w=Wire(
-            onReady={_->main.post { if(gen==generation) status.value="等待共享端本人确认共享" }},
+            onReady={_->main.post {
+                if(gen==generation) {
+                    status.value=if(direct)"已连接，正在复核信任" else "配对码已验证，等待共享端确认"
+                    if(trustRequested) wire?.send("""{"type":"remember_request"}""")
+                }
+            }},
             onMessage={raw->main.post { if(gen==generation) handle(raw,gen) }},
             onClosed={why->main.post { if(gen==generation) end(why) }})
-        wire=w; w.start(ip,code,false,path)
+        wire=w
+        w.start(ip,code,false,path,direct=direct,onStage={ stage ->
+            main.post { if(gen==generation && rtc.value==null) status.value=stage }
+        })
         val pathWatch=object:Runnable {
             override fun run() {
                 if(gen!=generation) return
@@ -58,7 +80,7 @@ class Controller(private val context:Context) {
             }
         }
         main.post(pathWatch)
-        main.postDelayed({ if(gen==generation&&!connected.value) end("等待确认或视频连接超时，请使用新的配对码。") },180_000)
+        main.postDelayed({ if(gen==generation&&!connected.value) end("连接超时。请确认共享端仍在等待并检查两端的 Tailscale 网络。") },180_000)
         return true
     }
     private fun handle(raw:String,gen:Int) {
@@ -66,6 +88,17 @@ class Controller(private val context:Context) {
         try {
             val m=JSONObject(raw)
             when(m.optString("type")) {
+                "pending" -> if(trustRequested && rtc.value==null) {
+                    status.value="对方已收到请求，请在共享手机上选择是否信任"
+                }
+                "trust_result" -> {
+                    if(trustRequested && connected.value && !direct) {
+                        trustRequested=false
+                        val secret=wire?.trustSecret
+                        if(m.optBoolean("saved") && secret!=null) persistTrust(peerAddress.value,secret)
+                        else trustNotice.value="未能保存直连权限，下次请重新配对"
+                    }
+                }
                 "accepted"->{
                     require(rtc.value==null)
                     projectedW=m.getInt("width"); projectedH=m.getInt("height")
@@ -77,6 +110,7 @@ class Controller(private val context:Context) {
                             val firstReady=ok && !connected.value
                             connected.value=ok
                             if(firstReady) {
+                                if(direct)trustNotice.value="已验证信任 · 直连成功"
                                 connectedAt.value=System.currentTimeMillis()
                                 if(viewerReadyRequired)sessionWire.send("""{"type":"viewer_ready"}""")
                             }
@@ -94,6 +128,7 @@ class Controller(private val context:Context) {
                 }
                 "stop"->end("共享端已停止会话")
                 "closed"->end(when(m.optString("reason")){
+                    "untrusted"->"信任已失效，请重新配对。"
                     "rejected"->"对方拒绝了查看请求。如需连接，请与对方确认后重新配对。"
                     "expired"->"配对已过期，请让对方生成新配对码。"
                     "locked"->"共享端已锁屏。请由对方解锁并重新开启共享。"
@@ -139,6 +174,8 @@ class Controller(private val context:Context) {
         return true
     }
     fun end(why:String="本机已断开") {
+        if(active.value && !connected.value && why!="本机已断开") failure.value=why
+        trustRequested=false
         generation++; allowed.value=false; connected.value=false;active.value=false
         wire?.let{if(it.isConnected)it.closeAfterNotice("""{"type":"stop"}""",why) else it.close(why)};wire=null
         rtc.value?.close();rtc.value=null

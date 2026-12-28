@@ -26,6 +26,10 @@ data class DeviceBook(val devices:List<DeviceEntry> = emptyList(), val history:L
   return copy(devices=sorted(adjusted),history=history.filterNot{it.address==address})
  }
  fun clearHistory()=copy(devices=sorted(devices.map{it.copy(lastConnected=0L)}),history=emptyList())
+ fun successfulConnection(address:String,time:Long,remember:Boolean):DeviceBook {
+  val saved=if(remember)add("手机 · "+address.substringAfterLast('.'),address,"") else this
+  return saved.connected(address,time)
+ }
  fun connected(address:String,time:Long):DeviceBook {
   val d=devices.find{it.address==address}?:return this
   return copy(devices=sorted(devices.map{if(it.address==address)it.copy(lastConnected=time)else it}), history=(listOf(ConnectionEntry(address,d.alias,time))+history).take(50))

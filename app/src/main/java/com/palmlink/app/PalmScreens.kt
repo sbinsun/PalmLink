@@ -33,7 +33,10 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
 @Composable fun SharePage(state:HostUi,ip:String,onIp:(String)->Unit,deviceName:String,detected:Boolean,
                           onStart:()->Unit,onAccessibility:()->Unit,onApprove:()->Unit,onReject:()->Unit,onGrant:()->Unit,
                           onRevoke:()->Unit,onStop:()->Unit,onCopy:()->Unit,notice:String,
-                          onOpenLocalApps:()->Unit={},networkHint:String="",onNetworkCheck:()->Unit={}) {
+                          onOpenLocalApps:()->Unit={},networkHint:String="",onNetworkCheck:()->Unit={},
+                          viewers:Set<String> = emptySet(),onForget:(String)->Unit={},canTrust:Boolean=false,
+                          onTrust:()->Unit={},trustStatus:String="") {
+ var forgetting by remember(state.active){mutableStateOf<String?>(null)}
  val compact=LocalConfiguration.current.screenHeightDp<720||LocalDensity.current.fontScale>1.2f
  val approved=state.active&&!state.pending&&state.code.isBlank()
  var qrOpen by remember(state.code,state.active,state.pending){mutableStateOf(false)}
@@ -42,6 +45,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
   Text("共享本机",style=MaterialTheme.typography.headlineMedium)
   if(!state.active||!compact)Secondary("由你决定谁可以查看这台手机。")
   if(!state.active){
+   if(notice.isNotBlank())Text(notice,color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodyMedium)
    PalmCard {
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
      Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.primaryContainer){Box(Modifier.size(54.dp),contentAlignment=Alignment.Center){Glyph("devices",Modifier.size(30.dp),MaterialTheme.colorScheme.primary)}}
@@ -52,7 +56,17 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
      TextButton(onClick=onNetworkCheck,modifier=Modifier.heightIn(min=48.dp)){Text("重新检查网络")}
     }
     OutlinedTextField(value=ip,onValueChange=onIp,label={Text("本机 Tailscale IPv4")},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("share-ip"),supportingText={Text(if(detected)"已识别唯一 VPN 地址；仍可手动核对。" else "输入 Tailscale 应用中本机显示的 100.x 地址。")})
+    if(viewers.isNotEmpty())Secondary("开启后，以下已信任设备可直接查看。需要操作时仍须单独授权。")
     PalmButton("开启共享",onStart,enabled=tailnetIp(ip))
+   }
+   if(viewers.isNotEmpty())PalmCard {
+    Text("已信任的控制设备",style=MaterialTheme.typography.titleMedium)
+    viewers.sorted().forEach { address ->
+     Row(verticalAlignment=Alignment.CenterVertically){
+      Text(address,Modifier.weight(1f),fontFamily=FontFamily.Monospace)
+      TextButton(onClick={forgetting=address}){Text("撤销信任",color=MaterialTheme.colorScheme.error)}
+     }
+    }
    }
    PalmCard {
     Text("操作权限",style=MaterialTheme.typography.titleMedium)
@@ -68,7 +82,10 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
     Text(if(state.pending)"有设备请求查看" else if(state.streaming)"正在共享本机" else if(approved)"正在连接画面" else "等待另一台设备",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=if(compact)MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
     if(compact)Text("$deviceName · ${state.address}",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     else {Text(deviceName,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant);Text(state.address,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.bodyLarge,fontFamily=FontFamily.Monospace)}
+    if(trustStatus.isNotBlank())Text(trustStatus,color=MaterialTheme.colorScheme.primary)
     if(validCode(state.code)&&tailnetIp(state.address)&&!state.pending&&!state.streaming){
+     if(state.status!="等待控制端连接" && state.status!="未共享")Secondary(state.status)
+     if(viewers.isNotEmpty())Secondary("已信任的设备可点「直接连接」")
      PalmButton("显示配对二维码",{qrOpen=true},enabled=state.remaining>0)
      HorizontalDivider(color=MaterialTheme.colorScheme.outline)
      Text("一次性配对码",style=MaterialTheme.typography.titleMedium)
@@ -79,13 +96,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
      }
      PalmOutline("复制配对码",onCopy)
     }
-    if(state.pending){
-     Text("来源地址",style=MaterialTheme.typography.titleMedium)
-     Text(state.peer,fontFamily=FontFamily.Monospace)
-     Secondary("请核对是否为自己的控制设备。首次允许后仅查看屏幕。")
-     PalmButton("允许查看",onApprove)
-     PalmOutline("拒绝请求",onReject)
-    }
+    if(state.pending)Secondary("请核对来访地址，首次允许后仅查看。")
     if(approved) {
      HorizontalDivider(color=MaterialTheme.colorScheme.outline)
      Text("在本机打开要共享的应用",style=MaterialTheme.typography.titleMedium)
@@ -100,10 +111,10 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
     if(!state.streaming&&!state.pending&&state.code.isEmpty())Secondary(state.status)
    }
   }
-  if(notice.isNotBlank())PalmCard{Text("提示",style=MaterialTheme.typography.titleMedium);Secondary(notice)}
+  if(state.active && notice.isNotBlank())PalmCard{Text("提示",style=MaterialTheme.typography.titleMedium);Secondary(notice)}
   PalmCard(Modifier.testTag("privacy-panel")) {
    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Glyph("shield",color=MaterialTheme.colorScheme.primary);Text("隐私与安全",style=MaterialTheme.typography.titleMedium)}
-   Secondary("系统录屏授权、醒目通知及本人确认缺一不可。可以随时停止；锁屏、断开或共享端方向改变即结束。")
+   Secondary("每次开启共享都需要系统授权，已信任设备可直接查看。可以随时停止；锁屏、断开或共享端方向改变即结束。")
    Secondary("不打开密码、支付和系统授权界面。不会读取文字、录音或后台录制。")
   }
   Spacer(Modifier.height(16.dp))
@@ -115,12 +126,31 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
   }
  }
  }
+ forgetting?.let { address ->
+  AlertDialog(onDismissRequest={forgetting=null},title={Text("撤销这台设备的信任？")},
+   text={Text("撤销后，$address 必须重新配对才能查看。")},
+   confirmButton={TextButton(onClick={forgetting=null;onForget(address)}){Text("确认撤销")}},
+   dismissButton={TextButton(onClick={forgetting=null}){Text("取消")}})
+ }
+ if(state.active && state.pending){
+  AlertDialog(onDismissRequest=onReject,
+   properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn,dismissOnClickOutside=false),
+   title={Text("有设备请求查看")},text={
+    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+     Text(state.peer,fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.titleMedium)
+     Text(if(canTrust)"仅信任自己的设备。以后开启共享时，它可免扫码、免确认查看。操作权限另行授权。" else "请核对控制手机的地址。只允许这一次查看，不授予操作权限。")
+     if(canTrust)PalmButton("信任并允许查看",onTrust)
+     if(canTrust)PalmOutline("仅本次查看",onApprove) else PalmButton("允许查看",onApprove)
+    }
+   },confirmButton={TextButton(onClick=onReject){Text("拒绝请求",color=MaterialTheme.colorScheme.error)}},
+   dismissButton={TextButton(onClick=onStop){Text("停止共享")}})
+ }
  if(qrOpen&&state.active&&!state.pending&&!state.streaming&&state.remaining>0&&validCode(state.code)&&tailnetIp(state.address)) {
   AlertDialog(onDismissRequest={qrOpen=false},title={Text("近距离扫码配对")},text={
    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
     PairQrArt(state.address,state.code,Modifier.size(210.dp))
     Secondary("请在控制端主动点击扫码。剩余 ${state.remaining} 秒，到期后需重新配对。")
-    Secondary("扫码只填入地址与当次配对码，仍需本人请求连接。")
+    Secondary(if(state.status=="等待控制端连接")"扫码后，在控制端点「请求连接」。" else state.status)
    }
   },confirmButton={TextButton(onClick={qrOpen=false}){Text("关闭")}},dismissButton={TextButton(onClick={qrOpen=false;onStop()}){Text("停止等待",color=Danger)}},properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn))
  }
@@ -172,7 +202,8 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
     if(!fullscreen){
      Surface(color=Color(0xFF15243B),contentColor=fg){
       Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=7.dp)){
-       if(!allowed)Text(if(connected)"仅查看中，请对方允许本次操作" else "等待对方本人允许查看",color=Color(0xFFB9C8E0),fontSize=13.sp,modifier=Modifier.fillMaxWidth().padding(4.dp),textAlign=TextAlign.Center)
+       if(connected && controller.trustNotice.value.isNotBlank())Text(controller.trustNotice.value,color=Color(0xFF71D8B7),fontSize=13.sp,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center)
+       if(!allowed)Text(if(connected)"仅查看中，请对方允许本次操作" else "操作权限默认关闭",color=Color(0xFFB9C8E0),fontSize=13.sp,modifier=Modifier.fillMaxWidth().padding(4.dp),textAlign=TextAlign.Center)
        if(connected)Text("黑屏时，请共享端本人打开普通应用；受保护界面不会显示。",color=Color(0xFFB9C8E0),fontSize=12.sp,modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),textAlign=TextAlign.Center)
        SessionButtons(allowed,onMore){controller.action(it)}
       }

@@ -164,22 +164,22 @@ private val Dark=darkColorScheme(primary=Color(0xFF9CB5FF),onPrimary=Color(0xFF1
  }
 }
 fun timeText(time:Long):String=if(time==0L)"尚未连接" else DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(time))
-@Composable fun DevicePage(book:DeviceBook,onAdd:()->Unit,onConnect:(DeviceEntry?)->Unit,onManage:(DeviceEntry)->Unit,onHistory:()->Unit,onNetwork:()->Unit,notice:String,networkHint:String="") {
+@Composable fun DevicePage(book:DeviceBook,onAdd:()->Unit,onConnect:(DeviceEntry?)->Unit,onManage:(DeviceEntry)->Unit,onHistory:()->Unit,onNetwork:()->Unit,notice:String,networkHint:String="",trusted:Set<String> = emptySet(),onPair:()->Unit=onAdd) {
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=18.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-  Row(verticalAlignment=Alignment.CenterVertically){Text("我的设备",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f));TextButton(onClick=onAdd,modifier=Modifier.heightIn(min=48.dp)){Glyph("plus",Modifier.size(18.dp),MaterialTheme.colorScheme.primary);Text(" 添加")}}
+  Row(verticalAlignment=Alignment.CenterVertically){Text("我的设备",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f));TextButton(onClick=onAdd,modifier=Modifier.heightIn(min=48.dp)){Glyph("plus",Modifier.size(18.dp),MaterialTheme.colorScheme.primary);Text("添加设备")}}
   if(networkHint.isNotBlank())PalmCard {
    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Glyph("network",color=MaterialTheme.colorScheme.primary);Text("连接准备",style=MaterialTheme.typography.titleMedium)}
    Secondary(networkHint)
    TextButton(onClick=onNetwork,modifier=Modifier.heightIn(min=48.dp)){Text("检查网络")}
   }
   if(book.devices.isEmpty()){
-   PalmCard {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){PhoneArt(Modifier.size(162.dp))};Text("连接你的另一台手机",style=MaterialTheme.typography.titleLarge);Secondary("添加自己的设备，通过 Tailscale 地址和当次配对码安全连接。");PalmButton("添加设备",onAdd);PalmOutline("连接临时设备",{onConnect(null)})}
+   PalmCard {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){PhoneArt(Modifier.size(162.dp))};Text("连接你的另一台手机",style=MaterialTheme.typography.titleLarge);Secondary("首次配对后保存设备，信任后可直接查看。");PalmButton("配对并保存",onPair);PalmOutline("连接临时设备",{onConnect(null)})}
   } else {
    val featured=book.devices.first()
    Surface(shape=RoundedCornerShape(24.dp),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.outline),color=MaterialTheme.colorScheme.surface){
     Column(Modifier.background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surface,MaterialTheme.colorScheme.primaryContainer.copy(alpha=.52f)))).padding(17.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
      Row(verticalAlignment=Alignment.CenterVertically){Glyph("pin",Modifier.size(19.dp),MaterialTheme.colorScheme.primary);Spacer(Modifier.width(6.dp));Text("常用设备",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge,modifier=Modifier.weight(1f));IconButton(onClick={onManage(featured)},modifier=Modifier.size(48.dp).semantics{contentDescription="管理常用设备"}){Glyph("more")}}
-     Row(verticalAlignment=Alignment.CenterVertically){
+     Row(Modifier.fillMaxWidth().clickable{onConnect(featured)},verticalAlignment=Alignment.CenterVertically){
       Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
        Text(featured.alias,style=MaterialTheme.typography.headlineSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
        if(featured.model.isNotBlank())Secondary(featured.model)
@@ -187,7 +187,8 @@ fun timeText(time:Long):String=if(time==0L)"尚未连接" else DateFormat.getDat
        Text("上次连接 · ${timeText(featured.lastConnected)}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
       };PhoneArt(Modifier.width(112.dp).height(132.dp))
      }
-     PalmButton("连接设备",{onConnect(featured)})
+     if(featured.address in trusted)Secondary("已信任 · 对方开启共享后免扫码查看")
+     PalmButton(if(featured.address in trusted)"直接连接" else "连接设备",{onConnect(featured)})
     }
    }
    if(book.devices.size>1) PalmCard {
@@ -196,11 +197,12 @@ fun timeText(time:Long):String=if(time==0L)"尚未连接" else DateFormat.getDat
      if(index>0) HorizontalDivider(color=MaterialTheme.colorScheme.outline)
      Row(verticalAlignment=Alignment.CenterVertically){
       Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(13.dp)){Box(Modifier.size(48.dp),contentAlignment=Alignment.Center){Glyph("devices")}}
-      Column(Modifier.weight(1f).clickable{onConnect(d)}.padding(start=11.dp,top=10.dp,bottom=10.dp)){Text(d.alias,style=MaterialTheme.typography.titleMedium);Secondary(d.model.ifBlank{d.address})}
+      Column(Modifier.weight(1f).clickable{onConnect(d)}.padding(start=11.dp,top=10.dp,bottom=10.dp)){Text(d.alias,style=MaterialTheme.typography.titleMedium);Secondary(if(d.address in trusted)"已信任 · "+d.address else d.model.ifBlank{d.address})}
       IconButton(onClick={onManage(d)},modifier=Modifier.semantics{contentDescription="管理 ${d.alias}"}){Glyph("more")}
      }
     }
    }
+   PalmOutline("配对并保存",onPair)
    TextButton(onClick={onConnect(null)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("连接临时设备")}
   }
   if(notice!="未连接"&&notice.isNotBlank()) PalmCard {Text("上次会话",fontWeight=FontWeight.SemiBold);Secondary(notice)}

@@ -46,6 +46,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.*
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -72,6 +75,13 @@ private enum class Sheet { NONE,ADD,PAIR,MANAGE,HISTORY,NETWORK,SETTINGS,SESSION
 class MainActivity:ComponentActivity() {
  private lateinit var controller:Controller
  private lateinit var store:DeviceStore
+ private val trust by lazy { TrustedDevices(applicationContext) }
+ private var viewers by mutableStateOf(emptySet<String>())
+ private var hosts by mutableStateOf(emptySet<String>())
+ private var rememberTarget by mutableStateOf(false)
+ private var checking by mutableStateOf(false)
+ private var preflight by mutableStateOf("")
+ private var retryAddress=""
  private var requestIp=""
  private var notice by mutableStateOf("")
  private var tab by mutableIntStateOf(0)
@@ -125,12 +135,20 @@ class MainActivity:ComponentActivity() {
   WindowCompat.setDecorFitsSystemWindows(window,false)
   window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
   controller=Controller(this);store=DeviceStore(this);refreshNetwork()
+  controller.persistTrust={ address,secret ->
+   lifecycleScope.launch {
+    val saved=withContext(Dispatchers.IO){trust.save(false,address,secret)}
+    if(saved)hosts=hosts+address
+    if(controller.peerAddress.value==address)controller.trustNotice.value=
+     if(saved)"已保存，下次可直接连接" else "未能保存信任，下次请重新配对"
+   }
+  }
   if(HostState.active.value)tab=1
   setContent{PalmTheme(store.theme.value){App()}}
  }
  override fun onNewIntent(intent:Intent){super.onNewIntent(intent);if(HostState.active.value){tab=1;sheet=Sheet.NONE}}
  override fun onResume(){super.onResume();HostState.access.value=PalmAccessibility.current!=null;refreshNetwork()}
- override fun onStop(){super.onStop();if(::controller.isInitialized&&controller.active.value)controller.end("控制端已离开前台。请使用新配对码连接。")}
+ override fun onStop(){super.onStop();if(::controller.isInitialized&&controller.active.value)controller.end("控制端已离开前台，请重新连接。")}
  override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);if(::controller.isInitialized)controller.resetTouch()}
  private fun refreshNetwork(){
   network=networkInfo(this)
@@ -160,7 +178,42 @@ class MainActivity:ComponentActivity() {
   getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
   notice="已复制当次配对码。"
  }
- private fun connect(d:DeviceEntry?){selected=d;scanned=null;scanNotice="";sheet=Sheet.PAIR}
+ private fun pair(d:DeviceEntry?,save:Boolean){
+  selected=d;scanned=null;scanNotice="";preflight="";rememberTarget=save;sheet=Sheet.PAIR
+ }
+ private fun connect(d:DeviceEntry?){
+  if(checking || controller.active.value || HostState.active.value)return
+  if(d==null || d.address !in hosts){pair(d,d!=null);return}
+  selected=d;sheet=Sheet.NONE;rememberTarget=true;retryAddress=d.address
+  displayName=d.alias
+  checking=true
+  lifecycleScope.launch {
+   try {
+    val key=withContext(Dispatchers.IO){trust.load(false,d.address)}
+    if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || HostState.active.value)return@launch
+    if(key==null){
+     hosts=hosts-d.address
+     controller.failure.value="本机直连凭据已失效，请重新配对。"
+    }else if(!controller.connect(d.address,key,direct=true)) controller.failure.value=controller.status.value
+   }finally{checking=false}
+  }
+ }
+ private fun removeTrust(address:String,host:Boolean){
+  if(checking || HostState.active.value || controller.active.value)return
+  checking=true
+  lifecycleScope.launch {
+   try{
+    val erased=withContext(Dispatchers.IO){trust.remove(host,address)}
+    if(host){
+     if(erased)viewers=viewers-address
+     notice=if(erased)"已撤销该设备的直连权限" else "撤销失败，请重试。撤销前请勿开启共享。"
+    }else if(erased){
+     hosts=hosts-address
+     store.update(store.book.value.remove(address))
+    }else controller.status.value="无法删除信任记录，请重试。"
+   }finally{checking=false}
+  }
+ }
  private fun disconnect(){controller.end();fullscreen=false;toolsExpanded=false;sheet=Sheet.NONE;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
  private fun setBars(dark:Boolean,immersive:Boolean){
   val c=WindowInsetsControllerCompat(window,window.decorView)
@@ -177,11 +230,19 @@ class MainActivity:ComponentActivity() {
   val book=store.book.value
   val host=HostUi(HostState.active.value,HostState.pending.value,HostState.streaming.value,HostState.control.value,HostState.access.value,
    HostState.address.value,HostState.peer.value,HostState.code.value,HostState.remaining.value,HostState.status.value)
-  LaunchedEffect(active,fullscreen,themeDark){
-   if(active)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)else{window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);fullscreen=false;toolsExpanded=false;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;if(sheet==Sheet.SESSION)sheet=Sheet.NONE}
+  LaunchedEffect(host.active,active){
+   if(!host.active && !active){
+    val saved=withContext(Dispatchers.IO){trust.addresses(true) to trust.addresses(false)}
+    viewers=saved.first;hosts=saved.second
+   }
+  }
+  LaunchedEffect(active,host.active,host.streaming,fullscreen,themeDark){
+   if(active || (host.active && !host.streaming))window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+   else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+   if(!active){fullscreen=false;toolsExpanded=false;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;if(sheet==Sheet.SESSION)sheet=Sheet.NONE}
    setBars(themeDark||active,active&&fullscreen)
   }
-  LaunchedEffect(connected){if(connected)store.update(store.book.value.connected(controller.peerAddress.value,System.currentTimeMillis()))}
+  LaunchedEffect(connected){if(connected)store.update(store.book.value.successfulConnection(controller.peerAddress.value,System.currentTimeMillis(),controller.rememberDevice))}
   LaunchedEffect(host.active){if(host.active)tab=1}
   BackHandler(enabled=active||sheet!=Sheet.NONE){
    if(sheet!=Sheet.NONE){scanned=null;scanNotice="";sheet=Sheet.NONE} else if(fullscreen){fullscreen=false;toolsExpanded=false}else disconnect()
@@ -193,13 +254,33 @@ class MainActivity:ComponentActivity() {
    Box(Modifier.fillMaxSize().padding(pad).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding()){
     // Compose tween respects the platform animation duration scale, including zero.
     Crossfade(targetState=tab,animationSpec=tween(180),label="PalmLink tab"){t->
-     if(t==0)DevicePage(book,{sheet=Sheet.ADD},::connect,{selected=it;sheet=Sheet.MANAGE},{sheet=Sheet.HISTORY},{refreshNetwork();sheet=Sheet.NETWORK},controller.status.value,network.guidance())
+     if(t==0)DevicePage(book,{sheet=Sheet.ADD},::connect,{selected=it;sheet=Sheet.MANAGE},{sheet=Sheet.HISTORY},{refreshNetwork();sheet=Sheet.NETWORK},controller.status.value,network.guidance(),hosts,{pair(null,true)})
      else SharePage(host,ip,{ip=it.trim();manuallyEdited=true},Build.MODEL,network.addresses.singleOrNull()==ip,
       ::startHost,{startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},{ShareService.current?.acceptShare()},
       {ShareService.current?.reject()},{ShareService.current?.grant()},{ShareService.current?.revoke()},
-      {ShareService.current?.end("本机已停止共享")},::copyCode,notice,::openLocalApps,network.guidance(),::refreshNetwork)
+      {ShareService.current?.end("本机已停止共享")},::copyCode,notice,::openLocalApps,network.guidance(),::refreshNetwork,
+      viewers,{removeTrust(it,true)},HostState.rememberRequested.value,{ShareService.current?.acceptShare(true)},HostState.trustStatus.value)
     }
    }
+  }
+  if(checking) AlertDialog(onDismissRequest={},title={Text("正在核对设备")},text={LinearProgressIndicator(Modifier.fillMaxWidth())},confirmButton={})
+  val error=controller.failure.value
+  if(error.isNotBlank() && !active && !host.active){
+   val direct=retryAddress in hosts && selected?.address==retryAddress && rememberTarget
+   AlertDialog(onDismissRequest={controller.failure.value=""},title={Text("未能连接")},text={
+    Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+     Text(error)
+     if(direct)Secondary("请先在共享手机开启共享并允许系统录屏。若已撤销信任，请重新配对。")
+    }
+   },confirmButton={TextButton(onClick={
+    controller.failure.value=""
+    if(direct)connect(selected) else pair(selected,rememberTarget)
+   }){Text(if(direct)"重试" else "重新配对")}},dismissButton={
+    Row{
+     if(direct)TextButton(onClick={controller.failure.value="";pair(selected,true)}){Text("重新配对")}
+     TextButton(onClick={controller.failure.value=""}){Text("关闭")}
+    }
+   })
   }
   if(sheet!=Sheet.NONE) {
    val state=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -209,11 +290,13 @@ class MainActivity:ComponentActivity() {
       Sheet.ADD->AddForm(book){alias,address,model->
        store.update(store.book.value.add(alias,address,model));sheet=Sheet.NONE
       }
-      Sheet.PAIR->PairForm(selected,scanned,scanNotice,::startScan,{scanned=null}){address,code->
+      Sheet.PAIR->PairForm(selected,scanned,scanNotice,::startScan,{scanned=null},rememberTarget,preflight){address,code->
        displayName=selected?.alias?:address
-       if(controller.connect(address,code)){sheet=Sheet.NONE;notice=""}else scanNotice=controller.status.value
+       retryAddress=address
+       if(rememberTarget && book.devices.size>=100 && book.devices.none{it.address==address})preflight="设备已满，请先移除一台设备或使用临时连接。"
+       else if(controller.connect(address,code,rememberTarget)){sheet=Sheet.NONE;notice=""}else preflight=controller.status.value
       }
-      Sheet.MANAGE->selected?.let{d->ManageForm(d,{alias->store.update(store.book.value.rename(d.address,alias));sheet=Sheet.NONE},{store.update(store.book.value.pin(d.address));sheet=Sheet.NONE},{store.update(store.book.value.remove(d.address));sheet=Sheet.NONE},{connect(d)})}
+      Sheet.MANAGE->selected?.let{d->ManageForm(d,{alias->store.update(store.book.value.rename(d.address,alias));sheet=Sheet.NONE},{store.update(store.book.value.pin(d.address));sheet=Sheet.NONE},{sheet=Sheet.NONE;removeTrust(d.address,false)},{connect(d)},{pair(d,true)},d.address in hosts)}
       Sheet.HISTORY->HistoryForm(book,{store.update(store.book.value.clearHistory())})
       Sheet.NETWORK->NetworkForm(network,::refreshNetwork)
       Sheet.SETTINGS->{
@@ -221,7 +304,7 @@ class MainActivity:ComponentActivity() {
        Text("外观",style=MaterialTheme.typography.titleMedium)
        listOf("system" to "跟随系统","light" to "浅色","dark" to "深色").forEach{(key,label)->Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(selected=store.theme.value==key,onClick={store.setTheme(key)});TextButton(onClick={store.setTheme(key)}){Text(label)}}}
        HorizontalDivider();Text("关于 PalmLink",style=MaterialTheme.typography.titleMedium);Secondary("版本 ${BuildConfig.VERSION_NAME} · 本地授权远程协助")
-       Secondary("地址簿仅存本机。不会保存配对码，也不会自动连接。")
+       Secondary("地址簿仅存本机。直连凭据加密保存，不保留配对码。可在共享本机页面撤销信任。")
        PalmOutline("完成",{sheet=Sheet.NONE})
       }
       Sheet.SESSION->{
@@ -275,7 +358,7 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
   })
  }
 }
-@Composable internal fun PairForm(device:DeviceEntry?,previewScan:PairQr?=null,scanNotice:String="",onScan:()->Unit={},onConsumed:()->Unit={},onConnect:(String,String)->Unit){
+@Composable internal fun PairForm(device:DeviceEntry?,previewScan:PairQr?=null,scanNotice:String="",onScan:()->Unit={},onConsumed:()->Unit={},saveDevice:Boolean=false,preflight:String="",onConnect:(String,String)->Unit){
  var address by remember(device){mutableStateOf(device?.address?:"")}
  // No saveable state or formatter feedback: retain exactly the IME's text and selection.
  var codeInput by remember{mutableStateOf(TextFieldValue())}
@@ -291,8 +374,8 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
   }
  }
  val context=LocalContext.current
- Text(device?.alias?.let{"连接 $it"}?:"连接临时设备",style=MaterialTheme.typography.headlineSmall)
- Secondary("扫描二维码或手动输入配对码。两端使用相同版本，连接后仍需对方本人确认。")
+ Text(device?.alias?.let{"连接 $it"}?:if(saveDevice)"配对并保存" else "连接临时设备",style=MaterialTheme.typography.headlineSmall)
+ Secondary(if(saveDevice)"首次连接后保存设备。请在对方手机选择「信任并允许查看」，下次免扫码。" else "本次不建立信任。请使用相同版本，由对方确认查看。")
  PalmButton("扫码填入配对信息",onScan)
  if(scanNotice.isNotBlank())Secondary(scanNotice)
  if(device!=null)PalmCard{Text("Tailscale 地址",style=MaterialTheme.typography.labelMedium);Text(address,fontFamily=FontFamily.Monospace)}
@@ -303,18 +386,20 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
   if(clip!=null){val c=normalizePairCode(clip);if(validCode(c)){codeInput=TextFieldValue(c,TextRange(c.length));hint=""}else hint="剪贴板不是有效的 32 位配对码。"}else hint="剪贴板中没有可用的配对码。"
  })
  if(hint.isNotBlank())Secondary(hint)
+ if(preflight.isNotBlank())Text(preflight,color=MaterialTheme.colorScheme.error)
  PalmButton("请求连接",{if(tailnetIp(address)&&validCode(code)){onConnect(address,code)}},enabled=tailnetIp(address)&&validCode(code))
- Secondary("扫码仅本机识别，不自动连接，不保存配对码。过期或断开后需重新配对。")
+ Secondary("扫码只填入本次信息，不保存配对码。")
 }
-@Composable private fun ManageForm(d:DeviceEntry,onRename:(String)->Unit,onPin:()->Unit,onRemove:()->Unit,onConnect:()->Unit){
+@Composable private fun ManageForm(d:DeviceEntry,onRename:(String)->Unit,onPin:()->Unit,onRemove:()->Unit,onConnect:()->Unit,onPair:()->Unit,trusted:Boolean){
  var alias by remember(d){mutableStateOf(d.alias)};var confirm by remember{mutableStateOf(false)}
  Text("管理设备",style=MaterialTheme.typography.headlineSmall);Secondary(d.address)
  OutlinedTextField(alias,{alias=it.take(40)},label={Text("设备别名")},singleLine=true,modifier=Modifier.fillMaxWidth())
  PalmButton("保存名称",{onRename(alias)},enabled=alias.isNotBlank()&&alias!=d.alias)
- PalmOutline("连接设备",onConnect)
+ PalmOutline(if(trusted)"直接连接" else "连接设备",onConnect)
+ if(trusted)PalmOutline("重新配对",onPair)
  if(!d.pinned)PalmOutline("设为常用设备",onPin)
  TextButton(onClick={confirm=true},modifier=Modifier.heightIn(min=48.dp)){Text("移除设备",color=MaterialTheme.colorScheme.onSurfaceVariant)}
- if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("移除此设备？")},text={Text("对应的本机连接记录也将删除。")},confirmButton={TextButton(onClick={confirm=false;onRemove()}){Text("移除")}},dismissButton={TextButton(onClick={confirm=false}){Text("取消")}})
+ if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("移除此设备？")},text={Text("本机连接记录和直连凭据将一并删除。对方可在共享本机页撤销信任。")},confirmButton={TextButton(onClick={confirm=false;onRemove()}){Text("移除")}},dismissButton={TextButton(onClick={confirm=false}){Text("取消")}})
 }
 @Composable private fun HistoryForm(book:DeviceBook,onClear:()->Unit){
  var confirm by remember{mutableStateOf(false)}

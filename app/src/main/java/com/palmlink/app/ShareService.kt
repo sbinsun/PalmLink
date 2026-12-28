@@ -10,11 +10,14 @@ import android.view.WindowManager
 import androidx.compose.runtime.mutableStateOf
 import org.json.JSONObject
 import kotlin.math.min
+import kotlinx.coroutines.*
 
 object HostState {
     val status=mutableStateOf("未共享")
     val code=mutableStateOf("")
     val active=mutableStateOf(false)
+    val rememberRequested=mutableStateOf(false)
+    val trustStatus=mutableStateOf("")
     val pending=mutableStateOf(false)
     val streaming=mutableStateOf(false)
     val control=mutableStateOf(false)
@@ -41,6 +44,9 @@ class ShareService:Service() {
     private var rtc:Rtc?=null
     private var projectionData:Intent?=null
     private var stopped=false
+    private val trust by lazy { TrustedDevices(applicationContext) }
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var saveAfterFrame=false
     private var peerReady=false
     private var videoConnected=false
     private var deadline=0L
@@ -100,17 +106,23 @@ class ShareService:Service() {
             tailnetPath=path
             projectionData=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("projection",Intent::class.java) else i.getParcelableExtra("projection")
             require(projectionData!=null && safeDevice())
-            startForeground(NOTIFICATION,notification("等待本人确认配对"),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            HostState.trustStatus.value=""
+            HostState.rememberRequested.value=false
+            startForeground(NOTIFICATION,notification("等待配对 · 已信任设备可直连查看"),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             HostState.active.value=true; HostState.address.value=ip; HostState.peer.value=""; HostState.status.value="等待控制端连接"; HostState.remaining.value=120
             val code=newCode()
             HostState.code.value=code
             initialRotation=windowManager.defaultDisplay.rotation
             deadline=SystemClock.elapsedRealtime()+120_000
             val w=Wire(
-                onReady={ source-> main.post { if(!stopped) { peerReady=true; gate.peer(true); HostState.peer.value=source; HostState.pending.value=true; HostState.code.value=""; HostState.status.value="配对成功，请本机确认共享"; deadline=SystemClock.elapsedRealtime()+60_000; updateNotification() } } },
+                onReady={ source-> main.post { if(!stopped) authenticated(source) } },
                 onMessage={ m->main.post { if(!stopped) handle(m) } },
                 onClosed={ reason->main.post { end(reason) } })
-            wire=w; w.start(ip,code,true,path); main.post(check)
+            wire=w
+            w.start(ip,code,true,path,lookup={ source -> trust.load(true,source) },onStage={ stage ->
+                main.post { if(!stopped && !peerReady) HostState.status.value=stage }
+            })
+            main.post(check)
         } catch(e:Exception) { end("无法启动共享，请检查本机 Tailscale 地址、通知及录屏授权。","permission") }
         return START_NOT_STICKY
     }
@@ -124,9 +136,50 @@ class ShareService:Service() {
     private fun updateNotification() {
         if(!stopped) runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION,notification(HostState.status.value)) }.onFailure { end("无法显示共享通知") }
     }
-    /** Called ONLY by a local visible Activity button, never from the wire. */
-    fun acceptShare() {
-        if(stopped || !peerReady || !HostState.pending.value || !safeDevice()) return
+    private fun authenticated(source:String) {
+        val session=wire ?: return
+        if(!session.isConnected || SystemClock.elapsedRealtime()>=deadline) { end("等待已结束","expired"); return }
+        HostState.peer.value=source
+        HostState.code.value=""
+        peerReady=true
+        gate.peer(true)
+        if(!session.direct) {
+            HostState.pending.value=true
+            HostState.status.value="收到查看请求，请打开 PalmLink 确认"
+            deadline=SystemClock.elapsedRealtime()+60_000
+            updateNotification()
+            return
+        }
+        // Direct viewing is possible only inside a locally started, visible share.
+        // Never restore a previous control grant or reuse a projection token.
+        HostState.status.value="正在复核已信任设备"
+        scope.launch {
+            val currentSecret=withContext(Dispatchers.IO) { trust.load(true,source) }
+            if(stopped || wire!==session) return@launch
+            if(currentSecret==null || currentSecret!=session.trustSecret) {
+                end("该设备的信任已失效，请重新配对。","untrusted")
+                return@launch
+            }
+            HostState.trustStatus.value="已信任设备直连 · 仅查看"
+            beginViewing()
+        }
+    }
+
+    /** Only an explicit local action on the incoming request may create trust. */
+    fun acceptShare(remember:Boolean=false) {
+        if(stopped || !peerReady || !HostState.pending.value || wire?.direct!=false) return
+        if(remember && !HostState.rememberRequested.value) return
+        saveAfterFrame=remember
+        beginViewing()
+    }
+
+    private fun beginViewing() {
+        if(stopped || !peerReady || rtc!=null) return
+        if(wire?.isConnected!=true || !safeDevice() || !notificationsVisible() ||
+            SystemClock.elapsedRealtime()>=deadline || tailnetPath?.stillPresent(this)!=true) {
+            end("共享条件已变化，请检查网络、通知和锁屏状态后重试。")
+            return
+        }
         try {
             val data=projectionData ?: error("授权已失效")
             projectionData=null
@@ -164,8 +217,20 @@ class ShareService:Service() {
         videoConnected=true
         HostState.streaming.value=true
         HostState.connectedAt.value=System.currentTimeMillis()
-        HostState.status.value="正在共享 · 仅查看"
+        HostState.status.value=if(wire?.direct==true) "已信任设备正在查看" else "正在共享 · 仅查看"
         updateNotification()
+        if(saveAfterFrame && !stopped) {
+            saveAfterFrame=false
+            val session=wire ?: return
+            val secret=session.trustSecret ?: return
+            val source=HostState.peer.value
+            scope.launch {
+                val saved=withContext(Dispatchers.IO) { trust.save(true,source,secret) }
+                if(stopped || wire!==session) return@launch
+                HostState.trustStatus.value=if(saved)"已信任此设备，下次可直接查看" else "未能保存信任，下次仍需配对"
+                session.send(JSONObject().put("type","trust_result").put("saved",saved).toString())
+            }
+        }
     }
     /** A separate, local, per-session explicit permission. */
     fun grant() {
@@ -185,6 +250,12 @@ class ShareService:Service() {
             if(raw=="ping") { gate.beat(now); return }
             val m=JSONObject(raw)
             when(m.optString("type")) {
+                "remember_request" -> {
+                    if(HostState.pending.value && wire?.direct==false && !HostState.rememberRequested.value) {
+                        HostState.rememberRequested.value=true
+                        wire?.send("""{"type":"pending"}""")
+                    }
+                }
                 "ice","answer" -> rtc?.receive(m) ?: error("未确认共享")
                 "viewer_ready" -> {
                     // It is not sufficient to have an authenticated socket: the local owner
@@ -210,6 +281,8 @@ class ShareService:Service() {
     fun reject() { if(HostState.pending.value) end("已拒绝本次查看请求。","rejected") }
     fun end(reason:String,remoteReason:String="stopped") {
         if(stopped) return; stopped=true; gate.revoke(); gate.share(false); gate.peer(false)
+        scope.cancel()
+        HostState.rememberRequested.value=false; HostState.trustStatus.value=""
         HostState.control.value=false; HostState.pending.value=false; HostState.streaming.value=false
         HostState.active.value=false; HostState.code.value=""; HostState.peer.value=""; HostState.remaining.value=0; HostState.connectedAt.value=0L; HostState.status.value=reason
         main.removeCallbacksAndMessages(null)
