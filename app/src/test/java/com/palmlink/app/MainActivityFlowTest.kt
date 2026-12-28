@@ -30,7 +30,9 @@ class MainActivityFlowTest {
         code.performTextInput("123456789abcdef0123456789abcdef0")
         rule.onNodeWithText("请求连接").performScrollTo().assertIsEnabled().performClick()
         rule.onNodeWithText("请求未发出").assertIsDisplayed()
-        rule.onNodeWithText("请先连接 Tailscale",substring=true).assertIsDisplayed()
+        // The underlying device page also shows the most recent status.
+        // Only the foreground dialog is evidence of an actionable error.
+        rule.onNode(hasText("请先连接 Tailscale",substring=true) and hasAnyAncestor(isDialog())).assertIsDisplayed()
         rule.onNodeWithText("返回检查").performClick()
         rule.onNodeWithText("请求连接").assertIsEnabled()
         ip.assertTextContains("100.64.0.1")
