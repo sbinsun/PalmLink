@@ -81,7 +81,9 @@ class MainActivity:ComponentActivity() {
  private var rememberTarget by mutableStateOf(false)
  private var checking by mutableStateOf(false)
  private var preflight by mutableStateOf("")
- private var retryAddress=""
+ private var attemptedDirect=false
+ private var trustLoaded by mutableStateOf(false)
+ private var offeredViewers=emptyArray<String>()
  private var requestIp=""
  private var notice by mutableStateOf("")
  private var tab by mutableIntStateOf(0)
@@ -127,7 +129,7 @@ class MainActivity:ComponentActivity() {
  private val projection=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
   if(it.resultCode!=Activity.RESULT_OK||it.data==null){notice="你已取消系统录屏授权。再次点击开启共享即可重试。";return@registerForActivityResult}
   if(!tailnetIp(requestIp)||TailnetPath.resolve(this,requestIp)==null||!getSystemService(NotificationManager::class.java).areNotificationsEnabled()){notice="地址或通知权限已失效，请检查后重试。";return@registerForActivityResult}
-  runCatching{startForegroundService(Intent(this,ShareService::class.java).putExtra("ip",requestIp).putExtra("projection",it.data))}
+  runCatching{startForegroundService(Intent(this,ShareService::class.java).putExtra("ip",requestIp).putExtra("projection",it.data).putExtra("viewers",offeredViewers))}
    .onFailure{notice="系统未允许启动共享服务，请返回前台后重试。"}
  }
  override fun onCreate(savedInstanceState:Bundle?) {
@@ -155,10 +157,12 @@ class MainActivity:ComponentActivity() {
   if(!manuallyEdited&&!HostState.active.value)ip=network.addresses.singleOrNull()?:""
  }
  private fun startHost(){
+  if(!trustLoaded || checking || HostState.active.value || controller.active.value)return
   if(!tailnetIp(ip)){notice="请输入有效的本机 Tailscale IPv4 地址。";return}
   if(TailnetPath.resolve(this,ip)==null){notice="该地址不属于当前可用 VPN，或 VPN 路径不明确。请先连接 Tailscale 并核对本机地址。";return}
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);return}
   if(!getSystemService(NotificationManager::class.java).areNotificationsEnabled()){notice="请在系统设置启用 PalmLink 通知。";return}
+  offeredViewers=viewers.toTypedArray()
   requestIp=ip;notice=""
   val m=getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
   val capture=if(Build.VERSION.SDK_INT>=34)m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())else m.createScreenCaptureIntent()
@@ -184,7 +188,7 @@ class MainActivity:ComponentActivity() {
  private fun connect(d:DeviceEntry?){
   if(checking || controller.active.value || HostState.active.value)return
   if(d==null || d.address !in hosts){pair(d,d!=null);return}
-  selected=d;sheet=Sheet.NONE;rememberTarget=true;retryAddress=d.address
+  selected=d;sheet=Sheet.NONE;rememberTarget=true;attemptedDirect=true
   displayName=d.alias
   checking=true
   lifecycleScope.launch {
@@ -233,8 +237,8 @@ class MainActivity:ComponentActivity() {
   LaunchedEffect(host.active,active){
    if(!host.active && !active){
     val saved=withContext(Dispatchers.IO){trust.addresses(true) to trust.addresses(false)}
-    viewers=saved.first;hosts=saved.second
-   }
+    viewers=saved.first;hosts=saved.second;trustLoaded=true
+   }else trustLoaded=false
   }
   LaunchedEffect(active,host.active,host.streaming,fullscreen,themeDark){
    if(active || (host.active && !host.streaming))window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -259,14 +263,14 @@ class MainActivity:ComponentActivity() {
       ::startHost,{startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},{ShareService.current?.acceptShare()},
       {ShareService.current?.reject()},{ShareService.current?.grant()},{ShareService.current?.revoke()},
       {ShareService.current?.end("本机已停止共享")},::copyCode,notice,::openLocalApps,network.guidance(),::refreshNetwork,
-      viewers,{removeTrust(it,true)},HostState.rememberRequested.value,{ShareService.current?.acceptShare(true)},HostState.trustStatus.value)
+      viewers,{removeTrust(it,true)},HostState.rememberRequested.value,{ShareService.current?.acceptShare(true)},HostState.trustStatus.value,trustLoaded)
     }
    }
   }
   if(checking) AlertDialog(onDismissRequest={},title={Text("正在核对设备")},text={LinearProgressIndicator(Modifier.fillMaxWidth())},confirmButton={})
   val error=controller.failure.value
   if(error.isNotBlank() && !active && !host.active){
-   val direct=retryAddress in hosts && selected?.address==retryAddress && rememberTarget
+   val direct=attemptedDirect && selected?.address?.let{it in hosts}==true
    AlertDialog(onDismissRequest={controller.failure.value=""},title={Text("未能连接")},text={
     Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
      Text(error)
@@ -292,7 +296,7 @@ class MainActivity:ComponentActivity() {
       }
       Sheet.PAIR->PairForm(selected,scanned,scanNotice,::startScan,{scanned=null},rememberTarget,preflight){address,code->
        displayName=selected?.alias?:address
-       retryAddress=address
+       attemptedDirect=false
        if(rememberTarget && book.devices.size>=100 && book.devices.none{it.address==address})preflight="设备已满，请先移除一台设备或使用临时连接。"
        else if(controller.connect(address,code,rememberTarget)){sheet=Sheet.NONE;notice=""}else preflight=controller.status.value
       }
@@ -375,7 +379,7 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
  }
  val context=LocalContext.current
  Text(device?.alias?.let{"连接 $it"}?:if(saveDevice)"配对并保存" else "连接临时设备",style=MaterialTheme.typography.headlineSmall)
- Secondary(if(saveDevice)"首次连接后保存设备。请在对方手机选择「信任并允许查看」，下次免扫码。" else "本次不建立信任。请使用相同版本，由对方确认查看。")
+ Secondary(if(saveDevice)"两端请使用相同新版。在对方手机选择「信任并允许查看」，下次免扫码。" else "本次不建立信任。请使用相同版本，由对方确认查看。")
  PalmButton("扫码填入配对信息",onScan)
  if(scanNotice.isNotBlank())Secondary(scanNotice)
  if(device!=null)PalmCard{Text("Tailscale 地址",style=MaterialTheme.typography.labelMedium);Text(address,fontFamily=FontFamily.Monospace)}

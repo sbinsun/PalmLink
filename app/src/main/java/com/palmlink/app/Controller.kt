@@ -58,13 +58,12 @@ class Controller(private val context:Context) {
             onReady={_->main.post {
                 if(gen==generation) {
                     status.value=if(direct)"已连接，正在复核信任" else "配对码已验证，等待共享端确认"
-                    if(trustRequested) wire?.send("""{"type":"remember_request"}""")
                 }
             }},
             onMessage={raw->main.post { if(gen==generation) handle(raw,gen) }},
             onClosed={why->main.post { if(gen==generation) end(why) }})
         wire=w
-        w.start(ip,code,false,path,direct=direct,onStage={ stage ->
+        w.start(ip,code,false,path,direct=direct,remember=trustRequested,onStage={ stage ->
             main.post { if(gen==generation && rtc.value==null) status.value=stage }
         })
         val pathWatch=object:Runnable {
@@ -101,6 +100,10 @@ class Controller(private val context:Context) {
                 }
                 "accepted"->{
                     require(rtc.value==null)
+                    if(trustRequested && !m.optBoolean("remember")) {
+                        trustRequested=false
+                        trustNotice.value="仅本次查看 · 本次未新增信任"
+                    }
                     projectedW=m.getInt("width"); projectedH=m.getInt("height")
                     require(projectedW in 1..10000 && projectedH in 1..10000)
                     val sessionWire=requireNotNull(wire)

@@ -92,7 +92,7 @@ class Device:
 def diagnostics(kind, exc, trace):
     # Report only known milestones. Aliases, QR contents and form data are private.
     milestones = {"我的设备", "开启共享", "一次性配对码", "请求连接", "直接连接",
-                  "有设备请求查看", "允许查看", "信任并允许查看", "正在连接画面",
+                  "未能连接", "有设备请求查看", "允许查看", "信任并允许查看", "正在连接画面",
                   "正在共享本机", "仅查看", "仅查看 · 已连接", "撤销信任", "确认撤销"}
     for device in (host, client):
         try:
@@ -196,6 +196,12 @@ stop_locally()
 
 # The host still accepts the Android projection prompt. Do not read another
 # pairing code or press any PalmLink confirmation button on this second session.
+for device in (host, client):
+    device.shell("am", "force-stop", "com.palmlink.app")
+    device.open()
+host.tap("共享本机")
+client.find("直接连接")
+record("重新启动两端应用后，已保存设备仍显示直连入口。")
 start_sharing(False)
 host.find("停止等待")
 client.tap("直接连接", scroll=True)

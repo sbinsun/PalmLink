@@ -129,6 +129,12 @@ jobs:
               adb('shell','input','tap',(x+r)//2,(y+b)//2)
 
           find('添加设备')
+          # The home window can be drawn before it receives input focus on a cold boot.
+          for _ in range(20):
+              windows = adb('shell','dumpsys','window','displays')
+              if any('mCurrentFocus=' in line and 'com.palmlink.app/.MainActivity' in line for line in windows.splitlines()):
+                  break
+              time.sleep(.5)
           tap('连接临时设备')
           tap('扫码填入配对信息')
           tap('permission_deny_button')

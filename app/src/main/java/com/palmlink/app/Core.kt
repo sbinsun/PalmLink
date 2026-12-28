@@ -75,7 +75,7 @@ data class Action(val kind:String, val coordinates:List<Float> = emptyList(),val
 class SecureLink private constructor(
     private val input:DataInputStream, private val output:DataOutputStream,
     private val sendKey:ByteArray, private val recvKey:ByteArray,
-    internal val direct:Boolean, internal val trustSecret:String
+    internal val direct:Boolean, internal val rememberRequested:Boolean, internal val trustSecret:String
 ) {
     private var tx=0L; private var rx=0L
     private fun cipher(mode:Int,k:ByteArray,n:Long):Cipher {
@@ -96,29 +96,26 @@ class SecureLink private constructor(
     companion object {
         const val MAX=512*1024
         private val pairingMagic="PALMLINK1".toByteArray()
+        private val saveMagic="PALMLINKS".toByteArray()
         private val directMagic="PALMLINKD".toByteArray()
         fun server(s:Socket,code:String):SecureLink = server(s,code) { null }
         fun client(s:Socket,code:String):SecureLink = client(s,code,false)
         internal fun server(s:Socket,code:String,lookup:(String)->String?):SecureLink =
-            handshake(s,code,server=true,requestDirect=false,lookup=lookup)
-        internal fun client(s:Socket,code:String,direct:Boolean):SecureLink =
-            handshake(s,code,server=false,requestDirect=direct) { null }
+            handshake(s,code,server=true,mode=pairingMagic,lookup=lookup)
+        internal fun client(s:Socket,code:String,direct:Boolean,remember:Boolean=false):SecureLink {
+            val mode=when { direct -> directMagic; remember -> saveMagic; else -> pairingMagic }
+            return handshake(s,code,server=false,mode=mode) { null }
+        }
 
-        private fun handshake(s:Socket,code:String,server:Boolean,requestDirect:Boolean,lookup:(String)->String?):SecureLink {
+        private fun handshake(s:Socket,code:String,server:Boolean,mode:ByteArray,lookup:(String)->String?):SecureLink {
             val i=DataInputStream(BufferedInputStream(s.getInputStream()))
             val o=DataOutputStream(BufferedOutputStream(s.getOutputStream()))
             // Bind the mode to all authentication proofs and traffic keys. A failed direct
             // handshake must never try the QR code or reuse a client-supplied identity.
-            val direct=if(server) {
-                val m=ByteArray(pairingMagic.size)
-                i.readFully(m)
-                when {
-                    m.contentEquals(pairingMagic) -> false
-                    m.contentEquals(directMagic) -> true
-                    else -> throw IllegalArgumentException("Unknown protocol")
-                }
-            } else requestDirect
-            val magic=if(direct) directMagic else pairingMagic
+            val magic=if(server) ByteArray(pairingMagic.size).also { i.readFully(it) } else mode
+            val direct=magic.contentEquals(directMagic)
+            val remember=magic.contentEquals(saveMagic)
+            require(direct || remember || magic.contentEquals(pairingMagic))
             val credential=if(server && direct) requireNotNull(lookup(requireNotNull(s.inetAddress.hostAddress))) else code
             val ps=key(credential)
             val a=ByteArray(32); val b=ByteArray(32)
@@ -138,7 +135,7 @@ class SecureLink private constructor(
             // It is never sent, and storage still requires local consent in the app.
             val secret=if(direct) credential else proof("trusted-device-v1").copyOf(16)
                 .joinToString("") { "%02x".format(it.toInt() and 255) }
-            return SecureLink(i,o,if(server)h else c,if(server)c else h,direct,secret)
+            return SecureLink(i,o,if(server)h else c,if(server)c else h,direct,remember,secret)
         }
     }
 }

@@ -35,7 +35,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
                           onRevoke:()->Unit,onStop:()->Unit,onCopy:()->Unit,notice:String,
                           onOpenLocalApps:()->Unit={},networkHint:String="",onNetworkCheck:()->Unit={},
                           viewers:Set<String> = emptySet(),onForget:(String)->Unit={},canTrust:Boolean=false,
-                          onTrust:()->Unit={},trustStatus:String="") {
+                          onTrust:()->Unit={},trustStatus:String="",trustLoaded:Boolean=true) {
  var forgetting by remember(state.active){mutableStateOf<String?>(null)}
  val compact=LocalConfiguration.current.screenHeightDp<720||LocalDensity.current.fontScale>1.2f
  val approved=state.active&&!state.pending&&state.code.isBlank()
@@ -57,7 +57,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
     }
     OutlinedTextField(value=ip,onValueChange=onIp,label={Text("本机 Tailscale IPv4")},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("share-ip"),supportingText={Text(if(detected)"已识别唯一 VPN 地址；仍可手动核对。" else "输入 Tailscale 应用中本机显示的 100.x 地址。")})
     if(viewers.isNotEmpty())Secondary("开启后，以下已信任设备可直接查看。需要操作时仍须单独授权。")
-    PalmButton("开启共享",onStart,enabled=tailnetIp(ip))
+    PalmButton("开启共享",onStart,enabled=trustLoaded && tailnetIp(ip))
    }
    if(viewers.isNotEmpty())PalmCard {
     Text("已信任的控制设备",style=MaterialTheme.typography.titleMedium)
@@ -79,7 +79,7 @@ data class HostUi(val active:Boolean=false,val pending:Boolean=false,val streami
    PalmCard {
     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){RippleArt(Modifier.size(if(compact)84.dp else 134.dp))}
     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){StatePill(if(state.streaming)if(state.control)"可操作" else "仅查看 · 已连接" else if(state.pending)"来访请求" else if(approved)"视频连接中" else "等待连接",state.streaming)}
-    Text(if(state.pending)"有设备请求查看" else if(state.streaming)"正在共享本机" else if(approved)"正在连接画面" else "等待另一台设备",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=if(compact)MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
+    Text(if(state.pending)"请核对来访设备" else if(state.streaming)"正在共享本机" else if(approved)"正在连接画面" else "等待另一台设备",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=if(compact)MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
     if(compact)Text("$deviceName · ${state.address}",modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
     else {Text(deviceName,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant);Text(state.address,modifier=Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.bodyLarge,fontFamily=FontFamily.Monospace)}
     if(trustStatus.isNotBlank())Text(trustStatus,color=MaterialTheme.colorScheme.primary)

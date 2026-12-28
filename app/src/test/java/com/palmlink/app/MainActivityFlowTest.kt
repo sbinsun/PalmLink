@@ -22,6 +22,19 @@ import org.robolectric.annotation.GraphicsMode
 class MainActivityFlowTest {
     @get:Rule val rule=createAndroidComposeRule<MainActivity>()
 
+    @Test fun noVpnShowsUnsentRequestAndRetainsInput() {
+        rule.onNodeWithText("配对并保存").performScrollTo().performClick()
+        val ip=rule.onNode(hasSetTextAction() and hasText("Tailscale IPv4"))
+        val code=rule.onNode(hasSetTextAction() and hasText("当次配对码"))
+        ip.performTextInput("100.64.0.1")
+        code.performTextInput("123456789abcdef0123456789abcdef0")
+        rule.onNodeWithText("请求连接").performScrollTo().assertIsEnabled().performClick()
+        rule.onNodeWithText("请求未发出",substring=true).assertIsDisplayed()
+        rule.onNodeWithText("请求连接").assertIsEnabled()
+        ip.assertTextContains("100.64.0.1")
+        rule.onNodeWithText("正在连接").assertDoesNotExist()
+    }
+
     @Test fun firstLaunchNoVpnThenCameraDenialAndReturn() {
         rule.runOnIdle {
             assertTrue(rule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)

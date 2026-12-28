@@ -11,7 +11,7 @@ import org.junit.Test
 class TrustedWireTest {
     private val loopback=InetAddress.getByName("127.0.0.1")
 
-    private fun exchange(pairing:String,credential:String,direct:Boolean,lookup:(String)->String?):Pair<SecureLink?,SecureLink?> {
+    private fun exchange(pairing:String,credential:String,direct:Boolean,remember:Boolean=false,lookup:(String)->String?):Pair<SecureLink?,SecureLink?> {
         ServerSocket(0,1,loopback).use { server ->
             server.soTimeout=5000
             val pool=Executors.newSingleThreadExecutor()
@@ -29,7 +29,7 @@ class TrustedWireTest {
                 }
                 val client=Socket(loopback,server.localPort).use { s ->
                     s.soTimeout=3000
-                    val link=runCatching { SecureLink.client(s,credential,direct) }.getOrNull()
+                    val link=runCatching { SecureLink.client(s,credential,direct,remember) }.getOrNull()
                     if(link!=null) {
                         link.send("request")
                         assertEquals("ready",link.receive())
@@ -52,6 +52,16 @@ class TrustedWireTest {
         val again=exchange(code,code,false) { lookups++; null }
         assertTrue(requireNotNull(again.first).trustSecret!=secret)
         assertEquals(0,lookups)
+    }
+
+    @Test fun enrollmentIsKnownBeforeDisplayingAnyApprovalAction() {
+        val code=newCode()
+        val (host,client)=exchange(code,code,false,remember=true) { error("Manual pairing cannot use saved credentials") }
+        assertTrue(requireNotNull(host).rememberRequested)
+        assertTrue(requireNotNull(client).rememberRequested)
+        assertFalse(host.direct)
+        assertEquals(host.trustSecret,client.trustSecret)
+        assertFalse(requireNotNull(exchange(code,code,false) { null }.first).rememberRequested)
     }
 
     @Test fun directModeUsesAuthenticatedSourceAndAgreesOnSavedCredential() {

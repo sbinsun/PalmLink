@@ -31,6 +31,7 @@ class Wire internal constructor(private val onReady:(String)->Unit, private val 
     val isConnected:Boolean get()=link!=null && !closed.get() && !closing.get()
 
     internal val direct:Boolean get()=link?.direct==true
+    internal val rememberRequested:Boolean get()=link?.rememberRequested==true
     internal val trustSecret:String? get()=link?.trustSecret
 
     private fun verifyPath(s:Socket,local:String,expectedPeer:String?=null):WireEndpoints {
@@ -73,7 +74,7 @@ class Wire internal constructor(private val onReady:(String)->Unit, private val 
         }
     }
 
-    internal fun start(ip:String,code:String,host:Boolean,path:TailnetPath,direct:Boolean=false,
+    internal fun start(ip:String,code:String,host:Boolean,path:TailnetPath,direct:Boolean=false,remember:Boolean=false,
                        lookup:(String)->String?={null},onStage:(String)->Unit={}) {
         require(tailnetIp(ip) && validCode(code))
         require(if(host) path.localIp==ip else path.localIp!=ip)
@@ -90,7 +91,7 @@ class Wire internal constructor(private val onReady:(String)->Unit, private val 
                     val verified=verifyPath(s,path.localIp,ip)
                     s.tcpNoDelay=true; s.soTimeout=10_000
                     onStage(if(direct) "已联系共享端，正在验证可信设备" else "已联系共享端，正在验证配对码")
-                    SecureLink.client(s,code,direct).also { endpoints=verified }
+                    SecureLink.client(s,code,direct,remember).also { endpoints=verified }
                 }
                 val s=requireNotNull(socket)
                 if(closed.get() || closing.get()) { s.close(); return@execute }
@@ -114,6 +115,7 @@ class Wire internal constructor(private val onReady:(String)->Unit, private val 
                         e is SecurityException -> "网络权限不足，请检查系统设置。"
                         e is java.net.SocketTimeoutException && link==null && host -> "配对等待已过期，请重新开始共享。"
                         link==null && !host && socket?.isConnected!=true -> "未能联系共享端。请检查两端 Tailscale、地址和网络访问规则，确认对方正在等待连接。"
+                        link==null && remember && e is java.io.IOException -> "对方未完成验证。请确认两端已安装相同新版，仍在等待共享，网络可用。"
                         link==null && direct -> "未能验证可信设备。请检查网络及双方版本，或重新扫码配对。"
                         link==null && host && e is IllegalArgumentException -> "多次设备验证失败，已停止等待。请重新开启共享。"
                         e is java.net.SocketTimeoutException -> "连接超时。请检查 Tailscale 网络并重试。"

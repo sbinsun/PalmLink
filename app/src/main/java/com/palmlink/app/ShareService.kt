@@ -118,8 +118,9 @@ class ShareService:Service() {
                 onReady={ source-> main.post { if(!stopped) authenticated(source) } },
                 onMessage={ m->main.post { if(!stopped) handle(m) } },
                 onClosed={ reason->main.post { end(reason) } })
+            val approvedViewers=i?.getStringArrayExtra("viewers")?.toSet().orEmpty()
             wire=w
-            w.start(ip,code,true,path,lookup={ source -> trust.load(true,source) },onStage={ stage ->
+            w.start(ip,code,true,path,lookup={ source -> if(source in approvedViewers)trust.load(true,source) else null },onStage={ stage ->
                 main.post { if(!stopped && !peerReady) HostState.status.value=stage }
             })
             main.post(check)
@@ -144,7 +145,11 @@ class ShareService:Service() {
         peerReady=true
         gate.peer(true)
         if(!session.direct) {
+            // Set the choice before displaying any action, so a late packet
+            // cannot move a persistent grant under a finger about to tap once.
+            HostState.rememberRequested.value=session.rememberRequested
             HostState.pending.value=true
+            if(session.rememberRequested)session.send("""{"type":"pending"}""")
             HostState.status.value="收到查看请求，请打开 PalmLink 确认"
             deadline=SystemClock.elapsedRealtime()+60_000
             updateNotification()
@@ -205,7 +210,7 @@ class ShareService:Service() {
                 }
             },{_,_->})
             rtc=r
-            wire?.send(JSONObject().put("type","accepted").put("width",screenW).put("height",screenH).put("viewerReadyRequired",true).toString())
+            wire?.send(JSONObject().put("type","accepted").put("width",screenW).put("height",screenH).put("remember",saveAfterFrame).put("viewerReadyRequired",true).toString())
             r.startCapture(data,w,h,screenW,screenH)
             updateNotification()
         } catch(e:Exception) { end("屏幕共享授权失效，请重新允许系统录屏。","permission") }
@@ -250,12 +255,6 @@ class ShareService:Service() {
             if(raw=="ping") { gate.beat(now); return }
             val m=JSONObject(raw)
             when(m.optString("type")) {
-                "remember_request" -> {
-                    if(HostState.pending.value && wire?.direct==false && !HostState.rememberRequested.value) {
-                        HostState.rememberRequested.value=true
-                        wire?.send("""{"type":"pending"}""")
-                    }
-                }
                 "ice","answer" -> rtc?.receive(m) ?: error("未确认共享")
                 "viewer_ready" -> {
                     // It is not sufficient to have an authenticated socket: the local owner
