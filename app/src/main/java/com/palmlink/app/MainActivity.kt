@@ -294,7 +294,7 @@ class MainActivity:ComponentActivity() {
       Sheet.ADD->AddForm(book){alias,address,model->
        store.update(store.book.value.add(alias,address,model));sheet=Sheet.NONE
       }
-      Sheet.PAIR->PairForm(selected,scanned,scanNotice,::startScan,{scanned=null},rememberTarget,preflight){address,code->
+      Sheet.PAIR->PairForm(selected,scanned,scanNotice,::startScan,{scanned=null},rememberTarget,preflight,{preflight=""}){address,code->
        displayName=selected?.alias?:address
        attemptedDirect=false
        if(rememberTarget && book.devices.size>=100 && book.devices.none{it.address==address})preflight="设备已满，请先移除一台设备或使用临时连接。"
@@ -362,7 +362,7 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
   })
  }
 }
-@Composable internal fun PairForm(device:DeviceEntry?,previewScan:PairQr?=null,scanNotice:String="",onScan:()->Unit={},onConsumed:()->Unit={},saveDevice:Boolean=false,preflight:String="",onConnect:(String,String)->Unit){
+@Composable internal fun PairForm(device:DeviceEntry?,previewScan:PairQr?=null,scanNotice:String="",onScan:()->Unit={},onConsumed:()->Unit={},saveDevice:Boolean=false,preflight:String="",dismissError:()->Unit={},onConnect:(String,String)->Unit){
  var address by remember(device){mutableStateOf(device?.address?:"")}
  // No saveable state or formatter feedback: retain exactly the IME's text and selection.
  var codeInput by remember{mutableStateOf(TextFieldValue())}
@@ -390,7 +390,12 @@ internal val PairCodeVisualTransformation=VisualTransformation { raw->
   if(clip!=null){val c=normalizePairCode(clip);if(validCode(c)){codeInput=TextFieldValue(c,TextRange(c.length));hint=""}else hint="剪贴板不是有效的 32 位配对码。"}else hint="剪贴板中没有可用的配对码。"
  })
  if(hint.isNotBlank())Secondary(hint)
- if(preflight.isNotBlank())Text(preflight,color=MaterialTheme.colorScheme.error)
+ if(preflight.isNotBlank())AlertDialog(
+  onDismissRequest=dismissError,
+  title={Text("请求未发出")},
+  text={Text(preflight.removePrefix("请求未发出。"))},
+  confirmButton={TextButton(onClick=dismissError){Text("返回检查")}}
+ )
  PalmButton("请求连接",{if(tailnetIp(address)&&validCode(code)){onConnect(address,code)}},enabled=tailnetIp(address)&&validCode(code))
  Secondary("扫码只填入本次信息，不保存配对码。")
 }

@@ -42,6 +42,10 @@ jobs:
           for file in sorted(Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')):
               suite = ET.parse(file).getroot()
               print('|', suite.get('name').split('.')[-1], '|', ' | '.join(suite.get(k,'0') for k in ('tests','failures','errors','skipped')), '|')
+              if suite.get("name","").endswith("MainActivityFlowTest"):
+                  # Only synthetic, offline fixtures. Keep any UI trees out of logs.
+                  for failure in suite.iter('failure'):
+                      print(failure.get('message','').splitlines()[0][:200])
           PY
 
   published-apk:
@@ -140,7 +144,8 @@ jobs:
           tap('permission_deny_button')
           find('相机未授权，仍可手动输入或粘贴配对码。')
           find('当次配对码')
-          adb('shell','input','keyevent','4')
+          # Use the visible close action. Back may be consumed by the permission window or IME.
+          tap('取消 / 关闭')
           tap('共享本机')
           find('本机 Tailscale IPv4')
           tap('开启共享')
